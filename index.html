@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ISS Live">
+<title>ISS Live</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Widgets/widgets.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;600&display=swap">
+<style>
+  :root { --space:#050b16; --panel:#0b1628e6; --text:#e8eef7; --muted:#8fa3bf; --array:#e8a93a; }
+  html, body, #globe { margin:0; width:100%; height:100%; overflow:hidden; background:var(--space); }
+  body { font-family:"Barlow Semi Condensed", system-ui, sans-serif; color:var(--text); }
+  #panel { position:fixed; left:0; right:0; bottom:0; background:var(--panel);
+    border-top:2px solid var(--array);
+    padding:12px max(16px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  dl { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 10px; }
+  dt { font-size:13px; color:var(--muted); }
+  dd { margin:0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  #status { font-size:14px; color:var(--muted); }
+  button { font:600 16px inherit; font-family:inherit; min-height:44px; padding:0 16px;
+    color:var(--text); background:transparent; border:1px solid var(--array); border-radius:6px; }
+  button[aria-pressed="true"] { background:var(--array); color:var(--space); }
+  .cesium-viewer-bottom { bottom:calc(130px + env(safe-area-inset-bottom)); }
+</style>
+</head>
+<body>
+<div id="globe"></div>
+<section id="panel">
+  <dl>
+    <div><dt>Latitude</dt><dd id="lat">–</dd></div>
+    <div><dt>Longitude</dt><dd id="lon">–</dd></div>
+    <div><dt>Altitude, km</dt><dd id="alt">–</dd></div>
+    <div><dt>Speed, km/s</dt><dd id="spd">–</dd></div>
+  </dl>
+  <div id="row">
+    <span id="status">Loading orbit data…</span>
+    <button id="follow" aria-pressed="true">Follow ISS</button>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const SOURCE = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
+const KEY = "iss-tle";
+const MAX_AGE = 6 * 3600e3; // CelesTrak asks clients not to re-download often
+
+const viewer = new Cesium.Viewer("globe", {
+  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+    Cesium.TileMapServiceImageryProvider.fromUrl(
+      Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII"))),
+  animation:false, timeline:false, geocoder:false, homeButton:false,
+  sceneModePicker:false, baseLayerPicker:false, navigationHelpButton:false,
+  fullscreenButton:false, infoBox:false, selectionIndicator:false
+});
+viewer.scene.globe.enableLighting = true; // real day/night line
+viewer.clock.shouldAnimate = true;
+
+const iss = viewer.entities.add({
+  show:false,
+  point:{ pixelSize:12, color:Cesium.Color.fromCssColorString("#e8a93a"),
+          outlineColor:Cesium.Color.WHITE, outlineWidth:2 },
+  label:{ text:"ISS", font:"600 16px sans-serif", pixelOffset:new Cesium.Cartesian2(0,-22) }
+});
+
+let satrec, fetchedAt, following = true, height = 12e6;
+
+function setFollow(on) {
+  following = on;
+  $("follow").setAttribute("aria-pressed", on);
+  if (on) tick();
+}
+$("follow").onclick = () => setFollow(!following);
+viewer.canvas.addEventListener("pointerdown", () => setFollow(false));
+
+function readCache() {
+  try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; }
+}
+
+async function loadOrbit() {
+  let data = readCache();
+  if (!data || Date.now() - data.at > MAX_AGE) {
+    try {
+      const res = await fetch(SOURCE);
+      const text = await res.text();
+      if (!res.ok || !/^1 25544/m.test(text)) throw new Error("bad response");
+      data = { at:Date.now(), text };
+      try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {}
+    } catch (e) { console.warn(e); }
+  }
+  if (!data) {
+    $("status").textContent = "No orbit data. Check your connection; retrying shortly.";
+    return;
+  }
+  const lines = data.text.trim().split("\n").map(s => s.trim());
+  satrec = satellite.twoline2satrec(lines[1], lines[2]);
+  fetchedAt = data.at;
+  tick();
+}
+
+function tick() {
+  if (!satrec) return;
+  const now = new Date();
+  const pv = satellite.propagate(satrec, now);
+  if (!pv.position) return;
+  const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(now));
+  iss.position = Cesium.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
+  iss.show = true;
+
+  const lat = satellite.degreesLat(geo.latitude);
+  const lon = satellite.degreesLong(geo.longitude);
+  const v = pv.velocity;
+  $("lat").textContent = Math.abs(lat).toFixed(2) + (lat >= 0 ? "° N" : "° S");
+  $("lon").textContent = Math.abs(lon).toFixed(2) + (lon >= 0 ? "° E" : "° W");
+  $("alt").textContent = geo.height.toFixed(0);
+  $("spd").textContent = Math.hypot(v.x, v.y, v.z).toFixed(2); // inertial speed
+
+  // Age of the orbit solution itself, from the TLE epoch
+  const epoch = (satrec.jdsatepoch - 2440587.5) * 86400e3;
+  const hours = (now - epoch) / 3600e3;
+  $("status").textContent = `Orbit data ${hours.toFixed(0)} h old` + (hours > 48 ? " (stale)" : "");
+
+  if (following) {
+    height = viewer.camera.positionCartographic.height || height;
+    viewer.camera.setView({ destination:Cesium.Cartesian3.fromRadians(
+      geo.longitude, geo.latitude, Math.max(height, 3e6)) });
+  }
+}
+
+loadOrbit();
+setInterval(tick, 1000);
+setInterval(loadOrbit, 10 * 60e3);
+</script>
+</body>
+</html>
