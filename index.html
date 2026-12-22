@@ -46,7 +46,7 @@
     <div><dt>Speed, km/s</dt><dd id="spd">–</dd></div>
   </dl>
   <div id="row">
-    <span class="note" id="status">Loading orbit data…</span>
+    <span class="note"><span id="status">Loading orbit data…</span><br><span id="model">Loading 3D model…</span></span>
     <button id="view">View Earth</button>
   </div>
 </section>
@@ -59,8 +59,8 @@ const $ = id => document.getElementById(id);
 const C = Cesium;
 const SOURCE = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
 const KEY = "iss-tle";
-// NASA IGOAL station model, web-reduced copy from github.com/maximvs101/iss-live
-const MODEL = "https://raw.githubusercontent.com/maximvs101/iss-live/3975d776090f89e4beaaf765cdee9da714dfd0ba/public/models/iss-igoal-mobile.glb";
+// NASA IGOAL station model, simplified from the copy in github.com/maximvs101/iss-live
+const MODEL = "iss.glb";
 const SCALE = 10.8;                                   // model units to metres (approx.)
 const CENTER = new C.Cartesian3(0, -0.691, 0);        // model bounding-box centre
 // Model axes to station body axes (+X forward, +Y starboard, +Z nadir). Matrix3 is row-major.
@@ -145,7 +145,7 @@ viewer.scene.preRender.addEventListener(() => {
   const geo = satellite.eciToGeodetic(pv.position, gmst);
   const position = C.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
   marker.position = position;
-  marker.show = !stationView || !model;
+  marker.show = !stationView || !model || !model.ready;
   if (model) { model.show = stationView; place(pv, gmst, position); }
 
   if (stationView) {
@@ -155,7 +155,10 @@ viewer.scene.preRender.addEventListener(() => {
       camera.lookAtTransform(enu, new C.Cartesian3(150, -200, 130));
       entered = true;
     } else {
-      camera.lookAtTransform(enu);   // follow, keeping the user's orbit and zoom
+      // Keep the same position relative to the station (orbit and zoom survive)
+      const keep = ["position","direction","up","right"].map(k => [k, C.Cartesian3.clone(camera[k])]);
+      camera.lookAtTransform(enu);
+      keep.forEach(([k, value]) => C.Cartesian3.clone(value, camera[k]));
     }
   }
 });
@@ -212,8 +215,10 @@ client.connect();
 
 C.Model.fromGltfAsync({ url:MODEL, upAxis:C.Axis.Z, forwardAxis:C.Axis.X,
     lightColor:new C.Cartesian3(3, 3, 3) })
-  .then(m => { model = viewer.scene.primitives.add(m); })
-  .catch(e => { console.warn(e); $("status").textContent = "3D model failed to load"; });
+  .then(m => { model = viewer.scene.primitives.add(m);
+    m.readyEvent.addEventListener(() => { $("model").textContent = ""; });
+    m.errorEvent.addEventListener(e => { $("model").textContent = "3D model error: " + e.message; }); })
+  .catch(e => { console.warn(e); $("model").textContent = "3D model failed to load: " + e.message; });
 
 loadOrbit();
 setInterval(readouts, 1000);
