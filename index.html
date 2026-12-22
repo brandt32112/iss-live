@@ -98,16 +98,22 @@ try { tel = JSON.parse(localStorage.getItem("iss-tel")) || {}; } catch {}
 // Current orbit: an inertial ring, turned into Earth-fixed coordinates
 const orbit = viewer.scene.primitives.add(new C.PolylineCollection()).add({ width:2,
   material:C.Material.fromType("Color", { color:C.Color.fromCssColorString("#4fc3f7") }) });
-function drawOrbit() {
+let ring = [];   // inertial points, recomputed once a second
+function sampleOrbit() {
   if (!satrec) return;
-  const now = Date.now(), gmst = satellite.gstime(new Date(now));
+  const now = Date.now();
   const half = Math.PI / satrec.no * 60;             // half a period, seconds
   const times = [];
   for (let t = -half; t < -30; t += 20) times.push(t);
   for (let t = -30; t <= 30; t += 0.5) times.push(t); // fine steps so the line passes through the station
   for (let t = 40; t <= half; t += 20) times.push(t);
-  orbit.positions = times.map(t => {
-    const p = satellite.eciToEcf(satellite.propagate(satrec, new Date(now + t * 1000)).position, gmst);
+  ring = times.map(t => satellite.propagate(satrec, new Date(now + t * 1000)).position);
+}
+// Turn the ring with the Earth every frame, using the same instant as the model
+function drawOrbit(gmst) {
+  if (!ring.length) sampleOrbit();
+  orbit.positions = ring.map(point => {
+    const p = satellite.eciToEcf(point, gmst);
     return new C.Cartesian3(p.x * 1000, p.y * 1000, p.z * 1000);
   });
 }
@@ -169,6 +175,7 @@ viewer.scene.preRender.addEventListener(() => {
   const pv = satellite.propagate(satrec, now);
   if (!pv.position) return;
   const gmst = satellite.gstime(now);
+  drawOrbit(gmst);
   const geo = satellite.eciToGeodetic(pv.position, gmst);
   const position = C.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
   marker.position = position;
@@ -204,7 +211,7 @@ $("view").onclick = () => {
 // Text readouts, once a second
 function readouts() {
   const now = new Date();
-  drawOrbit();
+  sampleOrbit();
   if (satrec) {
     const pv = satellite.propagate(satrec, now);
     const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(now));
