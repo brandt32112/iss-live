@@ -10,25 +10,34 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Widgets/widgets.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;600&display=swap">
 <style>
-  :root { --space:#050b16; --panel:#0b1628e6; --text:#e8eef7; --muted:#8fa3bf; --array:#e8a93a; }
+  :root { --space:#050b16; --panel:#0b1628d9; --text:#e8eef7; --muted:#8fa3bf; --array:#e8a93a; }
   html, body, #globe { margin:0; width:100%; height:100%; overflow:hidden; background:var(--space); }
   body { font-family:"Barlow Semi Condensed", system-ui, sans-serif; color:var(--text); }
-  #panel { position:fixed; left:0; right:0; bottom:0; background:var(--panel);
-    border-top:2px solid var(--array);
-    padding:12px max(16px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-  dl { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 10px; }
-  dt { font-size:13px; color:var(--muted); }
+  section { position:fixed; background:var(--panel); }
+  #att { top:calc(8px + env(safe-area-inset-top)); left:8px; padding:8px 12px; border-left:2px solid var(--array); }
+  #att dl { grid-template-columns:repeat(3,64px); margin:4px 0; }
+  #panel { left:0; right:0; bottom:0; border-top:2px solid var(--array);
+    padding:10px 16px calc(10px + env(safe-area-inset-bottom)); }
+  dl { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 8px; }
+  dt, .note { font-size:13px; color:var(--muted); }
   dd { margin:0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; }
   #row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  #status { font-size:14px; color:var(--muted); }
-  button { font:600 16px inherit; font-family:inherit; min-height:44px; padding:0 16px;
+  button { font-family:inherit; font-size:16px; font-weight:600; min-height:44px; padding:0 16px;
     color:var(--text); background:transparent; border:1px solid var(--array); border-radius:6px; }
-  button[aria-pressed="true"] { background:var(--array); color:var(--space); }
   .cesium-viewer-bottom { bottom:calc(130px + env(safe-area-inset-bottom)); }
 </style>
 </head>
 <body>
 <div id="globe"></div>
+<section id="att" aria-label="Attitude">
+  <div class="note">Attitude from LVLH</div>
+  <dl>
+    <div><dt>Yaw</dt><dd id="yaw">–</dd></div>
+    <div><dt>Pitch</dt><dd id="pitch">–</dd></div>
+    <div><dt>Roll</dt><dd id="roll">–</dd></div>
+  </dl>
+  <div class="note" id="tm">Connecting to telemetry…</div>
+</section>
 <section id="panel">
   <dl>
     <div><dt>Latitude</dt><dd id="lat">–</dd></div>
@@ -37,54 +46,51 @@
     <div><dt>Speed, km/s</dt><dd id="spd">–</dd></div>
   </dl>
   <div id="row">
-    <span id="status">Loading orbit data…</span>
-    <button id="follow" aria-pressed="true">Follow ISS</button>
+    <span class="note" id="status">Loading orbit data…</span>
+    <button id="view">View Earth</button>
   </div>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Cesium.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lightstreamer-client-web@9.2.3/lightstreamer.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const C = Cesium;
 const SOURCE = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
 const KEY = "iss-tle";
-const MAX_AGE = 6 * 3600e3; // CelesTrak asks clients not to re-download often
+// NASA IGOAL station model, web-reduced copy from github.com/maximvs101/iss-live
+const MODEL = "https://raw.githubusercontent.com/maximvs101/iss-live/3975d776090f89e4beaaf765cdee9da714dfd0ba/public/models/iss-igoal-mobile.glb";
+const SCALE = 10.8;                                   // model units to metres (approx.)
+const CENTER = new C.Cartesian3(0, -0.691, 0);        // model bounding-box centre
+// Model axes to station body axes (+X forward, +Y starboard, +Z nadir). Matrix3 is row-major.
+const MODEL_TO_BODY = new C.Matrix3(-1,0,0,  0,0,-1,  0,-1,0);
 
-const viewer = new Cesium.Viewer("globe", {
-  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
-    Cesium.TileMapServiceImageryProvider.fromUrl(
-      Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII"))),
+const viewer = new C.Viewer("globe", {
+  baseLayer: C.ImageryLayer.fromProviderAsync(
+    C.TileMapServiceImageryProvider.fromUrl(C.buildModuleUrl("Assets/Textures/NaturalEarthII"))),
   animation:false, timeline:false, geocoder:false, homeButton:false,
   sceneModePicker:false, baseLayerPicker:false, navigationHelpButton:false,
   fullscreenButton:false, infoBox:false, selectionIndicator:false
 });
-viewer.scene.globe.enableLighting = true; // real day/night line
+viewer.scene.globe.enableLighting = true;
 viewer.clock.shouldAnimate = true;
+const camera = viewer.camera, controls = viewer.scene.screenSpaceCameraController;
 
-const iss = viewer.entities.add({
+const marker = viewer.entities.add({
   show:false,
-  point:{ pixelSize:12, color:Cesium.Color.fromCssColorString("#e8a93a"),
-          outlineColor:Cesium.Color.WHITE, outlineWidth:2 },
-  label:{ text:"ISS", font:"600 16px sans-serif", pixelOffset:new Cesium.Cartesian2(0,-22) }
+  point:{ pixelSize:12, color:C.Color.fromCssColorString("#e8a93a"), outlineColor:C.Color.WHITE, outlineWidth:2 }
 });
 
-let satrec, fetchedAt, following = true, height = 12e6;
-
-function setFollow(on) {
-  following = on;
-  $("follow").setAttribute("aria-pressed", on);
-  if (on) tick();
-}
-$("follow").onclick = () => setFollow(!following);
-viewer.canvas.addEventListener("pointerdown", () => setFollow(false));
+let satrec, model, stationView = true, entered = false;
+const tel = {};   // latest telemetry values by item name
 
 function readCache() {
   try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; }
 }
-
 async function loadOrbit() {
   let data = readCache();
-  if (!data || Date.now() - data.at > MAX_AGE) {
+  if (!data || Date.now() - data.at > 6 * 3600e3) {
     try {
       const res = await fetch(SOURCE);
       const text = await res.text();
@@ -93,47 +99,124 @@ async function loadOrbit() {
       try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {}
     } catch (e) { console.warn(e); }
   }
-  if (!data) {
-    $("status").textContent = "No orbit data. Check your connection; retrying shortly.";
-    return;
-  }
+  if (!data) { $("status").textContent = "No orbit data. Check your connection."; return; }
   const lines = data.text.trim().split("\n").map(s => s.trim());
   satrec = satellite.twoline2satrec(lines[1], lines[2]);
-  fetchedAt = data.at;
-  tick();
 }
 
-function tick() {
+// Latest quaternion, or null if telemetry has not arrived
+function attitude() {
+  const q = [18,19,20,21].map(n => parseFloat(tel["USLAB0000" + n]));
+  const norm = Math.hypot(...q);
+  if (!(Math.abs(norm - 1) < 0.05)) return null;
+  const [w,x,y,z] = q.map(v => v / norm);
+  return new C.Quaternion(x, y, z, w);
+}
+
+// Orientation and position of the model in Earth-fixed coordinates
+function place(pv, gmst, position) {
+  const r = new C.Cartesian3(pv.position.x, pv.position.y, pv.position.z);
+  const v = new C.Cartesian3(pv.velocity.x, pv.velocity.y, pv.velocity.z);
+  const norm = a => C.Cartesian3.normalize(a, new C.Cartesian3());
+  const down = norm(C.Cartesian3.negate(r, new C.Cartesian3()));
+  const right = norm(C.Cartesian3.negate(C.Cartesian3.cross(r, v, new C.Cartesian3()), new C.Cartesian3()));
+  const fwd = C.Cartesian3.cross(right, down, new C.Cartesian3());
+  const lvlh = new C.Matrix3(fwd.x,right.x,down.x, fwd.y,right.y,down.y, fwd.z,right.z,down.z);
+
+  const q = attitude();
+  const body = q ? C.Matrix3.fromQuaternion(q) : C.Matrix3.clone(C.Matrix3.IDENTITY);
+  const rot = C.Matrix3.fromRotationZ(-gmst);
+  C.Matrix3.multiply(rot, lvlh, rot);
+  C.Matrix3.multiply(rot, body, rot);
+  C.Matrix3.multiply(rot, MODEL_TO_BODY, rot);
+
+  const m = C.Matrix4.fromRotationTranslation(rot, position);
+  C.Matrix4.multiplyByUniformScale(m, SCALE, m);
+  C.Matrix4.multiplyByTranslation(m, C.Cartesian3.negate(CENTER, new C.Cartesian3()), m);
+  model.modelMatrix = m;
+}
+
+viewer.scene.preRender.addEventListener(() => {
   if (!satrec) return;
   const now = new Date();
   const pv = satellite.propagate(satrec, now);
   if (!pv.position) return;
-  const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(now));
-  iss.position = Cesium.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
-  iss.show = true;
+  const gmst = satellite.gstime(now);
+  const geo = satellite.eciToGeodetic(pv.position, gmst);
+  const position = C.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
+  marker.position = position;
+  marker.show = !stationView || !model;
+  if (model) { model.show = stationView; place(pv, gmst, position); }
 
-  const lat = satellite.degreesLat(geo.latitude);
-  const lon = satellite.degreesLong(geo.longitude);
-  const v = pv.velocity;
-  $("lat").textContent = Math.abs(lat).toFixed(2) + (lat >= 0 ? "° N" : "° S");
-  $("lon").textContent = Math.abs(lon).toFixed(2) + (lon >= 0 ? "° E" : "° W");
-  $("alt").textContent = geo.height.toFixed(0);
-  $("spd").textContent = Math.hypot(v.x, v.y, v.z).toFixed(2); // inertial speed
-
-  // Age of the orbit solution itself, from the TLE epoch
-  const epoch = (satrec.jdsatepoch - 2440587.5) * 86400e3;
-  const hours = (now - epoch) / 3600e3;
-  $("status").textContent = `Orbit data ${hours.toFixed(0)} h old` + (hours > 48 ? " (stale)" : "");
-
-  if (following) {
-    height = viewer.camera.positionCartographic.height || height;
-    viewer.camera.setView({ destination:Cesium.Cartesian3.fromRadians(
-      geo.longitude, geo.latitude, Math.max(height, 3e6)) });
+  if (stationView) {
+    const enu = C.Transforms.eastNorthUpToFixedFrame(position);
+    if (!entered) {
+      controls.minimumZoomDistance = 40;
+      camera.lookAtTransform(enu, new C.Cartesian3(150, -200, 130));
+      entered = true;
+    } else {
+      camera.lookAtTransform(enu);   // follow, keeping the user's orbit and zoom
+    }
   }
+});
+
+$("view").onclick = () => {
+  stationView = !stationView;
+  entered = false;
+  $("view").textContent = stationView ? "View Earth" : "View station";
+  if (!stationView && satrec) {
+    camera.lookAtTransform(C.Matrix4.IDENTITY);
+    const g = C.Cartographic.fromCartesian(marker.position.getValue(viewer.clock.currentTime));
+    camera.setView({ destination:C.Cartesian3.fromRadians(g.longitude, g.latitude, 12e6) });
+  }
+};
+
+// Text readouts, once a second
+function readouts() {
+  const now = new Date();
+  if (satrec) {
+    const pv = satellite.propagate(satrec, now);
+    const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(now));
+    const lat = satellite.degreesLat(geo.latitude), lon = satellite.degreesLong(geo.longitude);
+    $("lat").textContent = Math.abs(lat).toFixed(2) + (lat >= 0 ? "° N" : "° S");
+    $("lon").textContent = Math.abs(lon).toFixed(2) + (lon >= 0 ? "° E" : "° W");
+    $("alt").textContent = geo.height.toFixed(0);
+    $("spd").textContent = Math.hypot(pv.velocity.x, pv.velocity.y, pv.velocity.z).toFixed(2);
+    const hours = (now - (satrec.jdsatepoch - 2440587.5) * 86400e3) / 3600e3;
+    $("status").textContent = `Orbit data ${hours.toFixed(0)} h old` + (hours > 48 ? " (stale)" : "");
+  }
+
+  const q = attitude();
+  if (!q) { $("tm").textContent = "No telemetry: model shown at zero attitude"; return; }
+  const m = C.Matrix3.fromQuaternion(q), M = C.Matrix3;
+  const deg = a => C.Math.toDegrees(a).toFixed(1) + "°";
+  $("yaw").textContent = deg(Math.atan2(m[M.COLUMN0ROW1], m[M.COLUMN0ROW0]));
+  $("pitch").textContent = deg(Math.asin(C.Math.clamp(-m[M.COLUMN0ROW2], -1, 1)));
+  $("roll").textContent = deg(Math.atan2(m[M.COLUMN1ROW2], m[M.COLUMN2ROW2]));
+
+  // Station clock: milliseconds counted from 31 December of last year
+  const sent = Date.UTC(now.getUTCFullYear(), 0, 0) + parseFloat(tel.TIME_000001);
+  const age = (now - sent) / 1000;
+  $("tm").textContent = age < 60 ? "Live"
+    : isFinite(age) ? `Last known, ${age < 3600 ? Math.round(age / 60) + " min" : Math.round(age / 3600) + " h"} old`
+    : "Received, age unknown";
 }
 
+const client = new LightstreamerClient("https://push.lightstreamer.com", "ISSLIVE");
+const sub = new Subscription("MERGE",
+  ["USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001"], ["Value"]);
+sub.setRequestedSnapshot("yes");
+sub.addListener({ onItemUpdate: u => { tel[u.getItemName()] = u.getValue("Value"); } });
+client.subscribe(sub);
+client.connect();
+
+C.Model.fromGltfAsync({ url:MODEL, upAxis:C.Axis.Z, forwardAxis:C.Axis.X,
+    lightColor:new C.Cartesian3(3, 3, 3) })
+  .then(m => { model = viewer.scene.primitives.add(m); })
+  .catch(e => { console.warn(e); $("status").textContent = "3D model failed to load"; });
+
 loadOrbit();
-setInterval(tick, 1000);
+setInterval(readouts, 1000);
 setInterval(loadOrbit, 10 * 60e3);
 </script>
 </body>
