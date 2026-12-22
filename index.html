@@ -25,6 +25,11 @@
   button { font-family:inherit; font-size:16px; font-weight:600; min-height:44px; padding:0 16px;
     color:var(--text); background:transparent; border:1px solid var(--array); border-radius:6px; }
   .cesium-viewer-bottom { bottom:calc(130px + env(safe-area-inset-bottom)); }
+  #conn { top:calc(8px + env(safe-area-inset-top)); right:8px; max-width:130px; padding:8px 10px; text-align:right; }
+  #dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; background:#ff4d4f; }
+  #conn.live #dot { background:#35d07f; }
+  #att { padding:8px; }
+  #att dl { grid-template-columns:repeat(3,52px); }
 </style>
 </head>
 <body>
@@ -36,7 +41,10 @@
     <div><dt>Pitch</dt><dd id="pitch">–</dd></div>
     <div><dt>Roll</dt><dd id="roll">–</dd></div>
   </dl>
-  <div class="note" id="tm">Connecting to telemetry…</div>
+</section>
+<section id="conn" role="status">
+  <div><span id="dot"></span><span id="link">Not connected</span></div>
+  <div class="note" id="tm">No data yet</div>
 </section>
 <section id="panel">
   <dl>
@@ -64,7 +72,7 @@ const MODEL = "iss.glb";
 const SCALE = 10.8;                                   // model units to metres (approx.)
 const CENTER = new C.Cartesian3(0, -0.691, 0);        // model bounding-box centre
 // Model axes to station body axes (+X forward, +Y starboard, +Z nadir). Matrix3 is row-major.
-const MODEL_TO_BODY = new C.Matrix3(-1,0,0,  0,0,-1,  0,-1,0);
+const MODEL_TO_BODY = new C.Matrix3(-1,0,0,  0,0,1,  0,-1,0);
 
 const viewer = new C.Viewer("globe", {
   baseLayer: C.ImageryLayer.fromProviderAsync(
@@ -83,7 +91,26 @@ const marker = viewer.entities.add({
 });
 
 let satrec, model, stationView = true, entered = false;
-const tel = {};   // latest telemetry values by item name
+// Latest telemetry by item name, kept between visits so its age can be shown offline
+let tel = {}, connected = false;
+try { tel = JSON.parse(localStorage.getItem("iss-tel")) || {}; } catch {}
+
+// Current orbit: an inertial ring, turned into Earth-fixed coordinates
+const orbit = viewer.scene.primitives.add(new C.PolylineCollection()).add({ width:2,
+  material:C.Material.fromType("Color", { color:C.Color.fromCssColorString("#4fc3f7") }) });
+function drawOrbit() {
+  if (!satrec) return;
+  const now = Date.now(), gmst = satellite.gstime(new Date(now));
+  const half = Math.PI / satrec.no * 60;             // half a period, seconds
+  const times = [];
+  for (let t = -half; t < -30; t += 20) times.push(t);
+  for (let t = -30; t <= 30; t += 0.5) times.push(t); // fine steps so the line passes through the station
+  for (let t = 40; t <= half; t += 20) times.push(t);
+  orbit.positions = times.map(t => {
+    const p = satellite.eciToEcf(satellite.propagate(satrec, new Date(now + t * 1000)).position, gmst);
+    return new C.Cartesian3(p.x * 1000, p.y * 1000, p.z * 1000);
+  });
+}
 
 function readCache() {
   try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; }
@@ -177,6 +204,7 @@ $("view").onclick = () => {
 // Text readouts, once a second
 function readouts() {
   const now = new Date();
+  drawOrbit();
   if (satrec) {
     const pv = satellite.propagate(satrec, now);
     const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(now));
@@ -189,27 +217,34 @@ function readouts() {
     $("status").textContent = `Orbit data ${hours.toFixed(0)} h old` + (hours > 48 ? " (stale)" : "");
   }
 
+  // Station clock: milliseconds counted from 31 December of last year
+  const sent = Date.UTC(now.getUTCFullYear(), 0, 0) + parseFloat(tel.TIME_000001);
+  const age = (now - sent) / 1000;
+  const live = connected && age < 60;
+  $("conn").className = live ? "live" : "";
+  $("link").textContent = live ? "Connected" : connected ? "No live data" : "Not connected";
+  $("tm").textContent = !isFinite(age) ? "No data yet"
+    : age < 60 ? `Data ${Math.max(0, Math.round(age))} s old`
+    : age < 3600 ? `Data ${Math.round(age / 60)} min old`
+    : age < 172800 ? `Data ${Math.round(age / 3600)} h old`
+    : `Data ${Math.round(age / 86400)} days old`;
+
   const q = attitude();
-  if (!q) { $("tm").textContent = "No telemetry: model shown at zero attitude"; return; }
+  if (!q) return;
   const m = C.Matrix3.fromQuaternion(q), M = C.Matrix3;
   const deg = a => C.Math.toDegrees(a).toFixed(1) + "°";
   $("yaw").textContent = deg(Math.atan2(m[M.COLUMN0ROW1], m[M.COLUMN0ROW0]));
   $("pitch").textContent = deg(Math.asin(C.Math.clamp(-m[M.COLUMN0ROW2], -1, 1)));
   $("roll").textContent = deg(Math.atan2(m[M.COLUMN1ROW2], m[M.COLUMN2ROW2]));
-
-  // Station clock: milliseconds counted from 31 December of last year
-  const sent = Date.UTC(now.getUTCFullYear(), 0, 0) + parseFloat(tel.TIME_000001);
-  const age = (now - sent) / 1000;
-  $("tm").textContent = age < 60 ? "Live"
-    : isFinite(age) ? `Last known, ${age < 3600 ? Math.round(age / 60) + " min" : Math.round(age / 3600) + " h"} old`
-    : "Received, age unknown";
 }
 
 const client = new LightstreamerClient("https://push.lightstreamer.com", "ISSLIVE");
 const sub = new Subscription("MERGE",
   ["USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001"], ["Value"]);
 sub.setRequestedSnapshot("yes");
-sub.addListener({ onItemUpdate: u => { tel[u.getItemName()] = u.getValue("Value"); } });
+sub.addListener({ onItemUpdate: u => { tel[u.getItemName()] = u.getValue("Value");
+  try { localStorage.setItem("iss-tel", JSON.stringify(tel)); } catch {} } });
+client.addListener({ onStatusChange: s => { connected = s.startsWith("CONNECTED:"); } });
 client.subscribe(sub);
 client.connect();
 
