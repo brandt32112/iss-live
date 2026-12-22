@@ -107,12 +107,15 @@ function sampleOrbit() {
   for (let t = -half; t < -30; t += 20) times.push(t);
   for (let t = -30; t <= 30; t += 0.5) times.push(t); // fine steps so the line passes through the station
   for (let t = 40; t <= half; t += 20) times.push(t);
-  ring = times.map(t => satellite.propagate(satrec, new Date(now + t * 1000)).position);
+  ring = times.map(t => ({ at:now + t * 1000, point:satellite.propagate(satrec, new Date(now + t * 1000)).position }));
 }
 // Turn the ring with the Earth every frame, using the same instant as the model
-function drawOrbit(gmst) {
+// The station's exact position is inserted as a vertex, so the line cannot cut past it
+function drawOrbit(gmst, now, station) {
   if (!ring.length) sampleOrbit();
-  orbit.positions = ring.map(point => {
+  const points = ring.filter(s => s.at < now - 50).map(s => s.point);
+  points.push(station, ...ring.filter(s => s.at > now + 50).map(s => s.point));
+  orbit.positions = points.map(point => {
     const p = satellite.eciToEcf(point, gmst);
     return new C.Cartesian3(p.x * 1000, p.y * 1000, p.z * 1000);
   });
@@ -175,7 +178,7 @@ viewer.scene.preRender.addEventListener(() => {
   const pv = satellite.propagate(satrec, now);
   if (!pv.position) return;
   const gmst = satellite.gstime(now);
-  drawOrbit(gmst);
+  drawOrbit(gmst, now.getTime(), pv.position);
   const geo = satellite.eciToGeodetic(pv.position, gmst);
   const position = C.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
   marker.position = position;
