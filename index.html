@@ -181,17 +181,16 @@ const box = (x, y, z, dx, dy, dz, color) => ({ x, y, z, color, shape:C.BoxGeomet
   dimensions:new C.Cartesian3(dx, dy, dz), vertexFormat:C.PerInstanceColorAppearance.VERTEX_FORMAT }) });
 const wings = (z, inner, len, width, color) =>
   [-1, 1].map(side => box(side * (inner + len/2), 0, z, len, width, 0.12, color));
-const russian = body => [...body, tube(4.9, 2.3, 1.36, 1.36, GREEN), ...wings(6, 1.3, 4.1, 1.4, PANEL)];
 const VEHICLES = {
-  "Crew Dragon":  [tube(0,1,0.8,1.2,DARK), tube(1,3,1.2,2,WHITE), tube(4,3.7,1.85,1.85,WHITE)],
-  "Cargo Dragon": [tube(0,1,0.8,1.2,DARK), tube(1,3,1.2,2,GREY), tube(4,3.7,1.85,1.85,WHITE)],
+  // Detailed models: file, and distance in metres from model centre to docking face
+  "Crew Dragon":  { file:"dragon-crew.glb", tip:3.1 },
+  "Cargo Dragon": { file:"dragon-cargo.glb", tip:3.1 },
   "Starliner":    [tube(0,0.6,0.9,1.4,DARK), tube(0.6,2.6,1.4,2.28,WHITE), tube(3.2,1.8,2.28,2.28,GREY)],
-  "Cygnus":       [tube(0,5.1,1.54,1.54,GREY), tube(5.1,1.3,1.6,1.6,GOLD),
-                   ...[-1,1].map(s => ({ ...tube(5.7,0.1,1.85,1.85,PANEL), x:s*3.6 })), box(0,0,5.75,4,0.2,0.1,DARK)],
+  "Cygnus":       { file:"cygnus.glb", tip:3.2 },
   "HTV-X":        [tube(0,3.5,2.2,2.2,GOLD), tube(3.5,2.7,1.5,1.5,WHITE), tube(6.2,1.8,2.2,2.2,GREY),
                    ...wings(4.8, 1.5, 7.5, 2.4, PANEL)],
-  "Soyuz":        russian([tube(0,0.4,0.6,1.1,DARK), tube(0.4,2.2,1.1,1.1,GREEN), tube(2.6,2.3,0.9,1.36,DARK)]),
-  "Progress":     russian([tube(0,0.4,0.6,1.3,DARK), tube(0.4,3,1.35,1.35,GREY), tube(3.4,1.5,1.1,1.1,DARK)])
+  "Soyuz":        { file:"soyuz-ms.glb", tip:3.74 },
+  "Progress":     { file:"progress-ms.glb", tip:3.7 }
 };
 const US = ["Crew Dragon","Cargo Dragon","Starliner"], CARGO = ["Cygnus","HTV-X"], RU = ["Soyuz","Progress"];
 // Position in model coordinates; direction in model axes (-X forward, +Y zenith)
@@ -222,8 +221,10 @@ async function loadFleet() {
   } catch (e) { $("fleetnote").textContent = "Could not read vehicles.json"; }
 }
 
+let generation = 0;   // ignores models that finish loading after a config change
 function buildFleet() {
-  docked.forEach(d => viewer.scene.primitives.remove(d.primitive));
+  generation++;
+  docked.forEach(d => d.primitive && viewer.scene.primitives.remove(d.primitive));
   docked = PORTS.filter(([id,,,, ok]) => ok.includes(chosen[id])).map(([id,, at, dir]) => {
     const z = new C.Cartesian3(...dir);
     const x = C.Cartesian3.cross(Math.abs(z.y) > 0.5 ? C.Cartesian3.UNIT_X : C.Cartesian3.UNIT_Y, z, new C.Cartesian3());
@@ -231,8 +232,21 @@ function buildFleet() {
     const local = C.Matrix4.fromRotationTranslation(
       new C.Matrix3(x.x,y.x,z.x, x.y,y.y,z.y, x.z,y.z,z.z), new C.Cartesian3(...at));
     C.Matrix4.multiplyByUniformScale(local, 1 / SCALE, local);
+    const vehicle = VEHICLES[chosen[id]];
+    if (vehicle.file) {
+      // Turn the model so its docking end (+Z) faces the port
+      C.Matrix4.multiplyByTranslation(local, new C.Cartesian3(0, 0, vehicle.tip), local);
+      C.Matrix4.multiplyByUniformScale(local, -1, local);
+      const item = { local };
+      const batch = generation;
+      C.Model.fromGltfAsync({ url:vehicle.file, upAxis:C.Axis.Z, forwardAxis:C.Axis.X, show:false,
+          lightColor:new C.Cartesian3(3, 3, 3) })
+        .then(m => { if (batch === generation) item.primitive = viewer.scene.primitives.add(m); })
+        .catch(e => { console.warn(e); $("fleetnote").textContent = "Could not load " + vehicle.file; });
+      return item;
+    }
     const primitive = viewer.scene.primitives.add(new C.Primitive({ show:false, asynchronous:false,
-      geometryInstances:VEHICLES[chosen[id]].map(part => new C.GeometryInstance({
+      geometryInstances:vehicle.map(part => new C.GeometryInstance({
         geometry:part.shape,
         modelMatrix:C.Matrix4.fromTranslation(new C.Cartesian3(part.x || 0, part.y || 0, part.z)),
         attributes:{ color:C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(part.color)) } })),
@@ -259,6 +273,7 @@ viewer.scene.preRender.addEventListener(() => {
     model.show = stationView;
     place(pv, gmst, position);
     docked.forEach(d => {
+      if (!d.primitive) return;
       d.primitive.show = stationView && model.ready;
       d.primitive.modelMatrix = C.Matrix4.multiply(model.modelMatrix, d.local, new C.Matrix4());
     });

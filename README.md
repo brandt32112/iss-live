@@ -35,3 +35,6 @@ Edit `vehicles.json`. Use "" for an empty port. Names must match exactly.
 | h-fwd, h-zen | Harmony forward, zenith | Crew Dragon, Cargo Dragon, Starliner |
 | h-nad, u-nad | Harmony nadir, Unity nadir | Cygnus, HTV-X |
 | z-aft, poisk, rassvet, prichal | Zvezda aft, Poisk, Rassvet, Prichal | Soyuz, Progress |
+
+## Vehicle model credits
+Soyuz, Progress, Crew Dragon, Cargo Dragon and Cygnus models are from [Space Radar](https://github.com/Sara-Managed-Projects/space-radar) (MIT or CC BY 4.0), re-saved without mesh compression. Starliner and HTV-X are simple shapes.
