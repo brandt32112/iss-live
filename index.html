@@ -189,8 +189,8 @@ const VEHICLES = {
   "Cygnus":       { file:"cygnus.glb", tip:3.2 },
   "HTV-X":        [tube(0,3.5,2.2,2.2,GOLD), tube(3.5,2.7,1.5,1.5,WHITE), tube(6.2,1.8,2.2,2.2,GREY),
                    ...wings(4.8, 1.5, 7.5, 2.4, PANEL)],
-  "Soyuz":        { file:"soyuz-ms.glb", tip:3.74 },
-  "Progress":     { file:"progress-ms.glb", tip:3.7 }
+  "Soyuz":        { file:"soyuz-ms.glb", tip:3.4 },
+  "Progress":     { file:"progress-ms.glb", tip:3.4 }
 };
 const US = ["Crew Dragon","Cargo Dragon","Starliner"], CARGO = ["Cygnus","HTV-X"], RU = ["Soyuz","Progress"];
 // Position in model coordinates; direction in model axes (-X forward, +Y zenith)
@@ -202,7 +202,7 @@ const PORTS = [
   ["z-aft","Zvezda aft",[3.63,-0.42,0],[1,0,0],RU],
   ["poisk","Poisk",[2.41,0.10,0],[0,1,0],RU],
   ["rassvet","Rassvet",[1.13,-1.14,0],[0,-1,0],RU],
-  ["prichal","Prichal nadir",[2.41,-1.85,0],[0,-1,0],RU]
+  ["prichal","Prichal nadir",[2.41,-2.22,0],[0,-1,0],RU]
 ];
 // Which vehicle is at which port comes from vehicles.json in the repo
 let chosen = {}, docked = [];
