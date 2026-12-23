@@ -30,10 +30,27 @@
   #conn.live #dot { background:#35d07f; }
   #att { padding:8px; }
   #att dl { grid-template-columns:repeat(3,52px); }
+  #gt { position:fixed; inset:0; z-index:1; background:var(--space); box-sizing:border-box;
+    padding:calc(96px + env(safe-area-inset-top)) 0 calc(180px + env(safe-area-inset-bottom)); overflow-y:auto; }
+  #gt[hidden] { display:none; }
+  #mapwrap { overflow-x:auto; }
+  #map { display:block; width:100%; }
+  #gt p { font-size:13px; color:var(--muted); margin:6px 12px; }
+  #att, #conn, #panel { z-index:2; }
+  #buttons { display:flex; gap:6px; }
+  #buttons button, #zoom { padding:0 10px; }
+  #zoom { margin:6px 12px; }
 </style>
 </head>
 <body>
 <div id="globe"></div>
+<section id="gt" hidden aria-label="Ground track">
+  <div id="mapwrap"><canvas id="map" role="img" aria-label="World map with ISS ground track"></canvas></div>
+  <button id="zoom">Zoom in</button>
+  <p>Track: grey dashed = previous orbit, white = current, gold dashed = next.</p>
+  <p>Shaded circles: ISS cannot see that TDRS (same color). Geometry only; station structure blockage is not included.</p>
+  <p>■ Control centers (zoom in for names) · ▲ TDRS (nominal slots) · ☀ Sun overhead · dark area = night</p>
+</section>
 <section id="att" aria-label="Attitude">
   <div class="note">Attitude from LVLH</div>
   <dl>
@@ -55,7 +72,7 @@
   </dl>
   <div id="row">
     <span class="note"><span id="status">Loading orbit data…</span><br><span id="model">Loading 3D model…</span> <span id="fleetnote"></span></span>
-    <button id="view">View Earth</button>
+    <span id="buttons"><button id="track" aria-pressed="false">Ground track</button><button id="view">View Earth</button></span>
   </div>
 </section>
 
@@ -341,6 +358,125 @@ function readouts() {
   $("pitch").textContent = deg(Math.asin(C.Math.clamp(-m[M.COLUMN0ROW2], -1, 1)));
   $("roll").textContent = deg(Math.atan2(m[M.COLUMN1ROW2], m[M.COLUMN2ROW2]));
 }
+
+// ---- Ground track map ----
+// Nominal geostationary slots (degrees east). Edit if the ISS network assignment changes.
+const TDRS = [["TDRS East",-41,"#35d07f"], ["TDRS West",-174,"#ff6b6b"], ["TDRS Z",85,"#c792ea"]];
+const CENTERS = [
+  ["Houston",29.56,-95.09], ["Huntsville",34.65,-86.68], ["Moscow",55.91,37.81],
+  ["Munich",48.09,11.28], ["Tsukuba",36.07,140.13], ["St-Hubert",45.52,-73.39],
+  ["Hawthorne",33.92,-118.33], ["Dulles",38.99,-77.45]
+];
+const RAD = Math.PI / 180;
+const tiles = [];
+for (let x = 0; x < 8; x++) for (let y = 0; y < 4; y++) {
+  const img = new Image();
+  img.src = C.buildModuleUrl(`Assets/Textures/NaturalEarthII/2/${x}/${y}.jpg`);
+  tiles.push({ img, x, y });
+}
+
+// Paint a low-resolution overlay wherever test(lat, lon) is true (radians)
+function mask(test, hex, alpha) {
+  const c = document.createElement("canvas"); c.width = 360; c.height = 180;
+  const g = c.getContext("2d"); g.fillStyle = hex; g.globalAlpha = alpha;
+  for (let j = 0; j < 180; j++) for (let i = 0; i < 360; i++)
+    if (test((89.5 - j) * RAD, (i - 179.5) * RAD)) g.fillRect(i, j, 1, 1);
+  return c;
+}
+const angle = (a1, o1, a2, o2) => Math.acos(C.Math.clamp(
+  Math.sin(a1) * Math.sin(a2) + Math.cos(a1) * Math.cos(a2) * Math.cos(o1 - o2), -1, 1));
+
+function ground(time) {
+  const d = new Date(time), pv = satellite.propagate(satrec, d);
+  const g = satellite.eciToGeodetic(pv.position, satellite.gstime(d));
+  return { t:time, lat:satellite.degreesLat(g.latitude), lon:satellite.degreesLong(g.longitude), h:g.height };
+}
+// Most recent northbound equator crossing, which starts the current orbit
+function orbitStart(now, period) {
+  for (let t = now; t > now - 1.2 * period; t -= 20000)
+    if (ground(t).lat >= 0 && ground(t - 20000).lat < 0) return t - 10000;
+  return now;
+}
+
+let zones, zoneHeight = 0;
+function drawMap() {
+  if ($("gt").hidden || !satrec) return;
+  const cv = $("map"), W = cv.clientWidth, H = W / 2, ratio = window.devicePixelRatio || 1;
+  cv.width = W * ratio; cv.height = H * ratio;
+  const g = cv.getContext("2d"); g.scale(ratio, ratio);
+  const X = lon => (lon + 180) / 360 * W, Y = lat => (90 - lat) / 180 * H;
+  const now = Date.now(), here = ground(now), period = 2 * Math.PI / satrec.no * 60e3;
+
+  tiles.forEach(({ img, x, y }) => {
+    if (img.complete && img.naturalWidth) g.drawImage(img, x * W / 8, (3 - y) * H / 4, W / 8 + 0.5, H / 4 + 0.5);
+  });
+
+  // Sun position (low-precision formula) and night side
+  const n = now / 86400e3 + 2440587.5 - 2451545;
+  const mean = (357.528 + 0.9856003 * n) * RAD;
+  const ecl = (280.46 + 0.9856474 * n + 1.915 * Math.sin(mean) + 0.02 * Math.sin(2 * mean)) * RAD;
+  const tilt = 23.439 * RAD;
+  const dec = Math.asin(Math.sin(tilt) * Math.sin(ecl));
+  const ra = Math.atan2(Math.cos(tilt) * Math.sin(ecl), Math.cos(ecl));
+  const sunLon = C.Math.negativePiToPi(ra - satellite.gstime(new Date(now)));
+  g.drawImage(mask((la, lo) => angle(la, lo, dec, sunLon) > Math.PI / 2, "#000010", 0.55), 0, 0, W, H);
+
+  // Area where each satellite is below the Earth's limb, seen from ISS height
+  if (!zones || Math.abs(here.h - zoneHeight) > 5) {
+    zoneHeight = here.h;
+    const reach = Math.acos(6371 / (6371 + here.h)) + Math.acos(6371 / 42164);
+    zones = TDRS.flatMap(([, lon, color]) => [
+      mask((la, lo) => angle(la, lo, 0, lon * RAD) > reach, color, 0.12),
+      mask((la, lo) => Math.abs(angle(la, lo, 0, lon * RAD) - reach) < 0.7 * RAD, color, 0.95)]);
+  }
+  zones.forEach(z => g.drawImage(z, 0, 0, W, H));
+
+  const start = orbitStart(now, period);
+  [[-1, "#aab4c3", [4, 4]], [0, "#ffffff", []], [1, "#e8a93a", [7, 4]]].forEach(([k, color, dash]) => {
+    g.beginPath(); g.strokeStyle = color; g.lineWidth = 2; g.setLineDash(dash);
+    let last;
+    for (let i = 0; i <= 280; i++) {
+      const p = ground(start + (k + i / 280) * period);
+      if (!last || Math.abs(p.lon - last.lon) > 180) g.moveTo(X(p.lon), Y(p.lat));
+      else g.lineTo(X(p.lon), Y(p.lat));
+      last = p;
+    }
+    g.stroke();
+  });
+  g.setLineDash([]);
+
+  const zoomed = cv.style.width !== "";
+  g.textAlign = "center"; g.font = "600 12px sans-serif";
+  const mark = (lat, lon, symbol, color, name) => {
+    g.lineWidth = 3; g.strokeStyle = "#050b16"; g.fillStyle = color;
+    g.font = "14px sans-serif";
+    g.strokeText(symbol, X(lon), Y(lat) + 5); g.fillText(symbol, X(lon), Y(lat) + 5);
+    if (!name) return;
+    g.font = "600 12px sans-serif";
+    const x = C.Math.clamp(X(lon), 32, W - 32);
+    g.strokeText(name, x, Y(lat) - 9); g.fillText(name, x, Y(lat) - 9);
+  };
+  CENTERS.forEach(([name, lat, lon]) => mark(lat, lon, "■", "#4fc3f7", zoomed && name));
+  TDRS.forEach(([name, lon, color]) => mark(0, lon, "▲", color, name.replace("TDRS ", "")));
+  mark(dec / RAD, sunLon / RAD, "☀", "#ffd84d");
+  mark(here.lat, here.lon, "●", "#e8a93a", "ISS");
+}
+$("track").onclick = () => {
+  const show = $("gt").hidden;
+  $("gt").hidden = !show;
+  $("track").setAttribute("aria-pressed", show);
+  $("track").textContent = show ? "Show 3D" : "Ground track";
+  $("view").hidden = show;
+  drawMap();
+};
+$("zoom").onclick = () => {
+  const cv = $("map"), zoomed = cv.style.width !== "";
+  cv.style.width = zoomed ? "" : "220%";
+  $("zoom").textContent = zoomed ? "Zoom in" : "Zoom out";
+  drawMap();
+  if (!zoomed && satrec) $("mapwrap").scrollLeft = (ground(Date.now()).lon + 180) / 360 * cv.clientWidth - innerWidth / 2;
+};
+setInterval(drawMap, 2000);
 
 const client = new LightstreamerClient("https://push.lightstreamer.com", "ISSLIVE");
 const sub = new Subscription("MERGE",
