@@ -38,3 +38,6 @@ Edit `vehicles.json`. Use "" for an empty port. Names must match exactly.
 
 ## Vehicle model credits
 Soyuz, Progress, Crew Dragon, Cargo Dragon and Cygnus models are from [Space Radar](https://github.com/Sara-Managed-Projects/space-radar) (MIT or CC BY 4.0), re-saved without mesh compression. Starliner and HTV-X are simple shapes.
+
+### Vehicle details
+Each port in `vehicles.json` takes either a type name or an object with `type`, `name`, `mission`, `launched`, `docked`, `undock`, `crew` (list), `cargo`, `notes`, `wiki` (Wikipedia page title, used to find the patch) and `patch` (image address or file name, overrides `wiki`). Tap a vehicle in the app to see them.

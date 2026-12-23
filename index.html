@@ -40,6 +40,14 @@
   #buttons { display:flex; gap:6px; }
   #buttons button, #zoom { padding:0 10px; }
   #zoom { margin:6px 12px; }
+  #card { position:fixed; left:8px; right:8px; bottom:calc(150px + env(safe-area-inset-bottom)); z-index:3;
+    max-height:52%; overflow:auto; padding:12px 14px; border:1px solid var(--array); border-radius:8px; background:#0b1628f2; }
+  #card[hidden] { display:none; }
+  #card h2 { margin:0 56px 2px 0; font-size:20px; }
+  #card dl { display:block; margin:8px 0 0; }
+  #card dd { font-size:15px; font-weight:400; margin:0 0 6px; }
+  #card img { float:right; clear:right; width:84px; margin:6px 0 6px 10px; }
+  #close { position:absolute; top:6px; right:6px; min-width:44px; }
 </style>
 </head>
 <body>
@@ -50,6 +58,13 @@
   <p>Track: grey dashed = previous orbit, white = current, gold dashed = next.</p>
   <p>Shaded circles: ISS cannot see that TDRS (same color). Geometry only; station structure blockage is not included.</p>
   <p>■ Control centers (zoom in for names) · ▲ TDRS (nominal slots) · ☀ Sun overhead · dark area = night</p>
+</section>
+<section id="card" hidden aria-label="Vehicle details">
+  <button id="close" aria-label="Close">✕</button>
+  <h2 id="vname"></h2>
+  <div class="note" id="vsub"></div>
+  <img id="patch" alt="Mission patch" hidden>
+  <dl id="vfacts"></dl>
 </section>
 <section id="att" aria-label="Attitude">
   <div class="note">Attitude from LVLH</div>
@@ -230,7 +245,8 @@ async function loadFleet() {
     const next = await res.json();
     const bad = Object.entries(next).filter(([id, v]) => {
       const port = PORTS.find(p => p[0] === id);
-      return !port || (v && !port[4].includes(v));
+      if (id === "updated") return false;
+      return !port || (v && !port[4].includes(typeOf(v)));
     });
     if (bad.length) console.warn("vehicles.json: ignored", bad);
     $("fleetnote").textContent = bad.length ? "vehicles.json: check " + bad.map(b => b[0]).join(", ") : "";
@@ -239,22 +255,69 @@ async function loadFleet() {
 }
 
 let generation = 0;   // ignores models that finish loading after a config change
+const typeOf = entry => (entry && entry.type) || entry;
+
+// Insignia: a "patch" image wins; otherwise look for one on the mission's Wikipedia page
+async function findPatch(entry) {
+  if (entry.patch) return entry.patch;
+  if (!entry.wiki) return "";
+  const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=images&gimlimit=50" +
+    "&prop=imageinfo&iiprop=url&iiurlwidth=250&titles=" + encodeURIComponent(entry.wiki);
+  const data = await (await fetch(url)).json();
+  const plain = t => t.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const mission = plain(entry.wiki.replace(/^(SpaceX|Soyuz|Cygnus|Progress) /, ""));
+  const hit = Object.values(data.query?.pages || {}).find(p =>
+    /patch|insignia|logo/i.test(p.title) && plain(p.title).includes(mission));
+  return hit?.imageinfo?.[0]?.thumburl || "";
+}
+
+let shown = 0;
+function showCard(id) {
+  const entry = chosen[id], info = typeof entry === "object" ? entry : {};
+  const port = PORTS.find(p => p[0] === id)[1], ticket = ++shown;
+  $("vname").textContent = info.name || typeOf(entry);
+  $("vsub").textContent = [info.mission, typeOf(entry), port].filter(Boolean).join(" · ");
+  $("vfacts").replaceChildren();
+  [["Launched", info.launched], ["Docked", info.docked], ["Expected undock", info.undock],
+   ["Crew", info.crew?.length ? info.crew.join("\n") : ""], ["Cargo", info.cargo], ["Notes", info.notes],
+   ["Information as of", chosen.updated]].forEach(([label, value]) => {
+    if (!value) return;
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = label; dd.textContent = value; dd.style.whiteSpace = "pre-line";
+    $("vfacts").append(dt, dd);
+  });
+  const img = $("patch");
+  img.hidden = true; img.removeAttribute("src");
+  img.onload = () => { if (ticket === shown) img.hidden = false; };
+  findPatch(info).then(src => { if (src && ticket === shown) img.src = src; }).catch(e => console.warn(e));
+  $("card").hidden = false;
+}
+$("close").onclick = () => { $("card").hidden = true; };
+// A generous 36 px touch area makes small vehicles easy to tap
+viewer.screenSpaceEventHandler.setInputAction(({ position }) => {
+  const hits = viewer.scene.drillPick(position, 6, 36, 36);
+  const found = docked.find(d => d.primitive && hits.some(h => h.primitive === d.primitive));
+  if (found) showCard(found.id); else $("card").hidden = true;
+}, C.ScreenSpaceEventType.LEFT_CLICK);
+viewer.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
 function buildFleet() {
+  $("card").hidden = true;
   generation++;
   docked.forEach(d => d.primitive && viewer.scene.primitives.remove(d.primitive));
-  docked = PORTS.filter(([id,,,, ok]) => ok.includes(chosen[id])).map(([id,, at, dir]) => {
+  docked = PORTS.filter(([id,,,, ok]) => ok.includes(typeOf(chosen[id]))).map(([id,, at, dir]) => {
     const z = new C.Cartesian3(...dir);
     const x = C.Cartesian3.cross(Math.abs(z.y) > 0.5 ? C.Cartesian3.UNIT_X : C.Cartesian3.UNIT_Y, z, new C.Cartesian3());
     const y = C.Cartesian3.cross(z, x, new C.Cartesian3());
     const local = C.Matrix4.fromRotationTranslation(
       new C.Matrix3(x.x,y.x,z.x, x.y,y.y,z.y, x.z,y.z,z.z), new C.Cartesian3(...at));
     C.Matrix4.multiplyByUniformScale(local, 1 / SCALE, local);
-    const vehicle = VEHICLES[chosen[id]];
+    const vehicle = VEHICLES[typeOf(chosen[id])];
     if (vehicle.file) {
       // Turn the model so its docking end (+Z) faces the port
       C.Matrix4.multiplyByTranslation(local, new C.Cartesian3(0, 0, vehicle.tip), local);
       C.Matrix4.multiplyByUniformScale(local, -1, local);
-      const item = { local };
+      const item = { id, local };
       const batch = generation;
       C.Model.fromGltfAsync({ url:vehicle.file, upAxis:C.Axis.Z, forwardAxis:C.Axis.X, show:false,
           lightColor:new C.Cartesian3(3, 3, 3) })
@@ -268,7 +331,7 @@ function buildFleet() {
         modelMatrix:C.Matrix4.fromTranslation(new C.Cartesian3(part.x || 0, part.y || 0, part.z)),
         attributes:{ color:C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(part.color)) } })),
       appearance:new C.PerInstanceColorAppearance({ closed:false, translucent:false }) }));
-    return { primitive, local };
+    return { id, primitive, local };
   });
 }
 
@@ -488,6 +551,7 @@ function drawMap() {
 $("track").onclick = () => {
   const show = $("gt").hidden;
   $("gt").hidden = !show;
+  $("card").hidden = true;
   $("track").setAttribute("aria-pressed", show);
   $("track").textContent = show ? "Show 3D" : "Ground track";
   $("view").hidden = show;

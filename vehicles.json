@@ -1,10 +1,92 @@
 {
+  "updated": "23 Dec 2026",
   "h-fwd": "",
-  "h-zen": "Crew Dragon",
+  "h-zen": {
+    "type": "Crew Dragon",
+    "name": "Crew Dragon Grace",
+    "mission": "SpaceX Crew-13",
+    "launched": "1 Oct 2026, 15:10 UTC, Cape Canaveral",
+    "docked": "1 Oct 2026, 23:05 UTC (Harmony forward); moved to zenith 21 Dec 2026",
+    "undock": "2027 (planned; sources differ on the month)",
+    "crew": [
+      "Jessica Watkins (NASA)",
+      "Luke Delaney (NASA)",
+      "Joshua Kutryk (CSA)",
+      "Sergey Teteryatnikov (Roscosmos)"
+    ],
+    "cargo": "",
+    "notes": "Moved ports on 21 Dec to make room for Boeing Starliner.",
+    "wiki": "SpaceX Crew-13",
+    "patch": ""
+  },
   "h-nad": "",
-  "u-nad": "Cygnus",
-  "z-aft": "Progress",
-  "poisk": "Progress",
-  "rassvet": "Progress",
-  "prichal": "Soyuz"
+  "u-nad": {
+    "type": "Cygnus",
+    "name": "S.S. James \"Jim\" Lovell",
+    "mission": "Cygnus NG-25",
+    "launched": "29 Nov 2026, 15:47 UTC",
+    "docked": "1 Dec 2026, 10:37 UTC (berthed)",
+    "undock": "May 2027 (planned)",
+    "crew": [],
+    "cargo": "About 11,000 lb of cargo",
+    "notes": "Cygnus XL. Captured with Canadarm2; burns up on re-entry.",
+    "wiki": "Cygnus NG-25",
+    "patch": ""
+  },
+  "z-aft": {
+    "type": "Progress",
+    "name": "Progress MS-34",
+    "mission": "Progress 95",
+    "launched": "25 Apr 2026, 22:21 UTC, Baikonur",
+    "docked": "28 Apr 2026",
+    "undock": "Late 2026 (planned); not yet departed",
+    "crew": [],
+    "cargo": "About 2,518 kg of cargo",
+    "notes": "Burns up on re-entry.",
+    "wiki": "Progress MS-34",
+    "patch": ""
+  },
+  "poisk": {
+    "type": "Progress",
+    "name": "Progress MS-35",
+    "mission": "Progress 96",
+    "launched": "16 Sep 2026, 13:33 UTC, Baikonur",
+    "docked": "19 Sep 2026, 13:44 UTC",
+    "undock": "Feb 2027 (planned)",
+    "crew": [],
+    "cargo": "About 2,467 kg of cargo",
+    "notes": "Burns up on re-entry.",
+    "wiki": "Progress MS-35",
+    "patch": ""
+  },
+  "rassvet": {
+    "type": "Progress",
+    "name": "Progress MS-36",
+    "mission": "Progress 97",
+    "launched": "24 Nov 2026, 10:17 UTC, Baikonur",
+    "docked": "26 Nov 2026, 12:08 UTC",
+    "undock": "2027 (planned)",
+    "crew": [],
+    "cargo": "",
+    "notes": "Expected to move to Zvezda aft in 2027.",
+    "wiki": "Progress MS-36",
+    "patch": ""
+  },
+  "prichal": {
+    "type": "Soyuz",
+    "name": "Soyuz MS-29",
+    "mission": "Soyuz 75S",
+    "launched": "14 Jul 2026, 14:47 UTC, Baikonur",
+    "docked": "14 Jul 2026, 17:52 UTC",
+    "undock": "5 Apr 2027 (planned)",
+    "crew": [
+      "Pyotr Dubrov (Roscosmos, commander)",
+      "Anna Kikina (Roscosmos)",
+      "Anil Menon (NASA)"
+    ],
+    "cargo": "",
+    "notes": "Patch icons (tiger, sable, four-leaf clover) stand for the crew.",
+    "wiki": "Soyuz MS-29",
+    "patch": ""
+  }
 }
