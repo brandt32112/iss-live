@@ -54,7 +54,7 @@
     <div><dt>Speed, km/s</dt><dd id="spd">–</dd></div>
   </dl>
   <div id="row">
-    <span class="note"><span id="status">Loading orbit data…</span><br><span id="model">Loading 3D model…</span></span>
+    <span class="note"><span id="status">Loading orbit data…</span><br><span id="model">Loading 3D model…</span> <span id="fleetnote"></span></span>
     <button id="view">View Earth</button>
   </div>
 </section>
@@ -172,6 +172,78 @@ function place(pv, gmst, position) {
   model.modelMatrix = m;
 }
 
+// ---- Visiting vehicles (simple shapes, dimensions approximate) ----
+const WHITE="#e9edf2", GREY="#9aa3ad", DARK="#30353d", GREEN="#66775f", PANEL="#27457a", GOLD="#b8862f";
+// Parts are in metres; +Z points away from the docking port
+const tube = (z, len, r0, r1, color) => ({ z:z + len/2, color, shape:new C.CylinderGeometry({ length:len,
+  bottomRadius:r0, topRadius:r1, slices:32, vertexFormat:C.PerInstanceColorAppearance.VERTEX_FORMAT }) });
+const box = (x, y, z, dx, dy, dz, color) => ({ x, y, z, color, shape:C.BoxGeometry.fromDimensions({
+  dimensions:new C.Cartesian3(dx, dy, dz), vertexFormat:C.PerInstanceColorAppearance.VERTEX_FORMAT }) });
+const wings = (z, inner, len, width, color) =>
+  [-1, 1].map(side => box(side * (inner + len/2), 0, z, len, width, 0.12, color));
+const russian = body => [...body, tube(4.9, 2.3, 1.36, 1.36, GREEN), ...wings(6, 1.3, 4.1, 1.4, PANEL)];
+const VEHICLES = {
+  "Crew Dragon":  [tube(0,1,0.8,1.2,DARK), tube(1,3,1.2,2,WHITE), tube(4,3.7,1.85,1.85,WHITE)],
+  "Cargo Dragon": [tube(0,1,0.8,1.2,DARK), tube(1,3,1.2,2,GREY), tube(4,3.7,1.85,1.85,WHITE)],
+  "Starliner":    [tube(0,0.6,0.9,1.4,DARK), tube(0.6,2.6,1.4,2.28,WHITE), tube(3.2,1.8,2.28,2.28,GREY)],
+  "Cygnus":       [tube(0,5.1,1.54,1.54,GREY), tube(5.1,1.3,1.6,1.6,GOLD),
+                   ...[-1,1].map(s => ({ ...tube(5.7,0.1,1.85,1.85,PANEL), x:s*3.6 })), box(0,0,5.75,4,0.2,0.1,DARK)],
+  "HTV-X":        [tube(0,3.5,2.2,2.2,GOLD), tube(3.5,2.7,1.5,1.5,WHITE), tube(6.2,1.8,2.2,2.2,GREY),
+                   ...wings(4.8, 1.5, 7.5, 2.4, PANEL)],
+  "Soyuz":        russian([tube(0,0.4,0.6,1.1,DARK), tube(0.4,2.2,1.1,1.1,GREEN), tube(2.6,2.3,0.9,1.36,DARK)]),
+  "Progress":     russian([tube(0,0.4,0.6,1.3,DARK), tube(0.4,3,1.35,1.35,GREY), tube(3.4,1.5,1.1,1.1,DARK)])
+};
+const US = ["Crew Dragon","Cargo Dragon","Starliner"], CARGO = ["Cygnus","HTV-X"], RU = ["Soyuz","Progress"];
+// Position in model coordinates; direction in model axes (-X forward, +Y zenith)
+const PORTS = [
+  ["h-fwd","Harmony forward",[-1.64,-0.57,0.01],[-1,0,0],US],
+  ["h-zen","Harmony zenith",[-1.19,0.02,0.01],[0,1,0],US],
+  ["h-nad","Harmony nadir",[-0.99,-0.76,0],[0,-1,0],CARGO],
+  ["u-nad","Unity nadir",[0.51,-0.72,0],[0,-1,0],CARGO],
+  ["z-aft","Zvezda aft",[3.63,-0.42,0],[1,0,0],RU],
+  ["poisk","Poisk",[2.41,0.10,0],[0,1,0],RU],
+  ["rassvet","Rassvet",[1.13,-1.14,0],[0,-1,0],RU],
+  ["prichal","Prichal nadir",[2.41,-1.85,0],[0,-1,0],RU]
+];
+// Which vehicle is at which port comes from vehicles.json in the repo
+let chosen = {}, docked = [];
+async function loadFleet() {
+  try {
+    const res = await fetch("vehicles.json", { cache:"no-store" });
+    if (!res.ok) throw new Error(res.status);
+    const next = await res.json();
+    const bad = Object.entries(next).filter(([id, v]) => {
+      const port = PORTS.find(p => p[0] === id);
+      return !port || (v && !port[4].includes(v));
+    });
+    if (bad.length) console.warn("vehicles.json: ignored", bad);
+    $("fleetnote").textContent = bad.length ? "vehicles.json: check " + bad.map(b => b[0]).join(", ") : "";
+    if (JSON.stringify(next) !== JSON.stringify(chosen)) { chosen = next; buildFleet(); }
+  } catch (e) { $("fleetnote").textContent = "Could not read vehicles.json"; }
+}
+
+function buildFleet() {
+  docked.forEach(d => viewer.scene.primitives.remove(d.primitive));
+  docked = PORTS.filter(([id,,,, ok]) => ok.includes(chosen[id])).map(([id,, at, dir]) => {
+    const z = new C.Cartesian3(...dir);
+    const x = C.Cartesian3.cross(Math.abs(z.y) > 0.5 ? C.Cartesian3.UNIT_X : C.Cartesian3.UNIT_Y, z, new C.Cartesian3());
+    const y = C.Cartesian3.cross(z, x, new C.Cartesian3());
+    const local = C.Matrix4.fromRotationTranslation(
+      new C.Matrix3(x.x,y.x,z.x, x.y,y.y,z.y, x.z,y.z,z.z), new C.Cartesian3(...at));
+    C.Matrix4.multiplyByUniformScale(local, 1 / SCALE, local);
+    const primitive = viewer.scene.primitives.add(new C.Primitive({ show:false, asynchronous:false,
+      geometryInstances:VEHICLES[chosen[id]].map(part => new C.GeometryInstance({
+        geometry:part.shape,
+        modelMatrix:C.Matrix4.fromTranslation(new C.Cartesian3(part.x || 0, part.y || 0, part.z)),
+        attributes:{ color:C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(part.color)) } })),
+      appearance:new C.PerInstanceColorAppearance({ closed:false, translucent:false }) }));
+    return { primitive, local };
+  });
+}
+
+loadFleet();
+setInterval(loadFleet, 10 * 60e3);
+
 viewer.scene.preRender.addEventListener(() => {
   if (!satrec) return;
   const now = new Date();
@@ -183,7 +255,14 @@ viewer.scene.preRender.addEventListener(() => {
   const position = C.Cartesian3.fromRadians(geo.longitude, geo.latitude, geo.height * 1000);
   marker.position = position;
   marker.show = !stationView || !model || !model.ready;
-  if (model) { model.show = stationView; place(pv, gmst, position); }
+  if (model) {
+    model.show = stationView;
+    place(pv, gmst, position);
+    docked.forEach(d => {
+      d.primitive.show = stationView && model.ready;
+      d.primitive.modelMatrix = C.Matrix4.multiply(model.modelMatrix, d.local, new C.Matrix4());
+    });
+  }
 
   if (stationView) {
     const enu = C.Transforms.eastNorthUpToFixedFrame(position);
