@@ -275,6 +275,29 @@ function buildFleet() {
 loadFleet();
 setInterval(loadFleet, 10 * 60e3);
 
+// ---- Rotating joints ----
+// [model node, telemetry ID, axis, sign, zero offset in degrees]
+// Mapping and offsets from github.com/maximvs101/iss-live (MIT)
+const JOINTS = [
+  ["PORT_ALPHA_ROT","S0000004","Z",-1,171.2], ["STBD_ALPHA_ROT","S0000003","Z",-1,187.9],
+  ["PORT_BETA_ROT_2A","P4000007","Z",-1,180], ["PORT_BETA_ROT_4A","P4000008","Z",-1,180],
+  ["PORT_BETA_ROT_2B","P6000008","Z",-1,180], ["PORT_BETA_ROT_4B","P6000007","Z",-1,180],
+  ["STBD_BETA_ROT_1A","S4000007","Z",-1,180], ["STBD_BETA_ROT_3A","S4000008","Z",-1,180],
+  ["STBD_BETA_ROT_1B","S6000008","Z",-1,180], ["STBD_BETA_ROT_3B","S6000007","Z",-1,180],
+  ["PORT_TRRJ_GAMMA_ROT","S0000002","X",1,0], ["STBD_TRRJ_GAMMA_ROT","S0000001","X",1,0]
+];
+// Turns each joint from the model's resting pose; joints with no value stay at rest
+function moveJoints() {
+  JOINTS.forEach(([name, id, axis, sign, zero]) => {
+    const value = parseFloat(tel[id]);
+    if (!isFinite(value)) return;
+    const node = model.getNode(name);
+    if (!node) return;
+    const turn = C.Matrix3["fromRotation" + axis](C.Math.toRadians(sign * value + zero));
+    node.matrix = C.Matrix4.multiplyByMatrix3(node.originalMatrix, turn, new C.Matrix4());
+  });
+}
+
 viewer.scene.preRender.addEventListener(() => {
   if (!satrec) return;
   const now = new Date();
@@ -289,6 +312,7 @@ viewer.scene.preRender.addEventListener(() => {
   if (model) {
     model.show = stationView;
     place(pv, gmst, position);
+    if (model.ready) moveJoints();
     docked.forEach(d => {
       if (!d.primitive) return;
       d.primitive.show = stationView && model.ready;
@@ -480,7 +504,8 @@ setInterval(drawMap, 2000);
 
 const client = new LightstreamerClient("https://push.lightstreamer.com", "ISSLIVE");
 const sub = new Subscription("MERGE",
-  ["USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001"], ["Value"]);
+  ["USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001",
+   ...JOINTS.map(j => j[1])], ["Value"]);
 sub.setRequestedSnapshot("yes");
 sub.addListener({ onItemUpdate: u => { tel[u.getItemName()] = u.getValue("Value");
   try { localStorage.setItem("iss-tel", JSON.stringify(tel)); } catch {} } });
