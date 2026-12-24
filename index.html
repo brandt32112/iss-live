@@ -31,7 +31,7 @@
   #att { padding:8px; }
   #att dl { grid-template-columns:repeat(3,52px); }
   #gt { position:fixed; inset:0; z-index:1; background:var(--space); box-sizing:border-box;
-    padding:calc(96px + env(safe-area-inset-top)) 0 calc(180px + env(safe-area-inset-bottom)); overflow-y:auto; }
+    padding:calc(96px + env(safe-area-inset-top)) 0 calc(210px + env(safe-area-inset-bottom)); overflow-y:auto; }
   #gt[hidden] { display:none; }
   #mapwrap { overflow-x:auto; }
   #map { display:block; width:100%; }
@@ -48,6 +48,21 @@
   #card dd { font-size:15px; font-weight:400; margin:0 0 6px; }
   #card img { float:right; clear:right; width:84px; margin:6px 0 6px 10px; }
   #close { position:absolute; top:6px; right:6px; min-width:44px; }
+  #data { position:fixed; inset:0; z-index:1; background:var(--space); overflow-y:auto; box-sizing:border-box;
+    padding:calc(8px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom)); }
+  #back { margin-bottom:6px; }
+  #datanote { margin:6px 0; min-height:2.4em; }
+  #data[hidden] { display:none; }
+  #tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:8px; }
+  .tile { border:1px solid #24344f; border-top:2px solid var(--array); border-radius:6px; padding:5px 7px; }
+  .tile h3 { margin:0 0 2px; font-size:14px; }
+  .line { display:flex; justify-content:space-between; gap:6px; font-size:12px; color:var(--muted); padding:1px 0; align-items:baseline; }
+  .line b { white-space:nowrap; color:var(--text); font-size:14px; font-variant-numeric:tabular-nums; text-align:right; }
+  #data.stale .line b { color:var(--muted); }
+  #row { flex-wrap:wrap; }
+  #buttons { width:100%; }
+  #buttons button { flex:1; }
+  .cesium-viewer-bottom { bottom:calc(210px + env(safe-area-inset-bottom)); }
 </style>
 </head>
 <body>
@@ -58,6 +73,11 @@
   <p>Track: grey dashed = previous orbit, white = current, gold dashed = next.</p>
   <p>Shaded circles: ISS cannot see that TDRS (same color). Geometry only; station structure blockage is not included.</p>
   <p>■ Control centers (zoom in for names) · ▲ TDRS (nominal slots) · ☀ Sun overhead · dark area = night</p>
+</section>
+<section id="data" hidden aria-label="Subsystem overview">
+  <button id="back">Show 3D</button>
+  <p class="note" id="datanote"></p>
+  <div id="tiles"></div>
 </section>
 <section id="card" hidden aria-label="Vehicle details">
   <button id="close" aria-label="Close">✕</button>
@@ -87,7 +107,7 @@
   </dl>
   <div id="row">
     <span class="note"><span id="status">Loading orbit data…</span><br><span id="model">Loading 3D model…</span> <span id="fleetnote"></span></span>
-    <span id="buttons"><button id="track" aria-pressed="false">Ground track</button><button id="view">View Earth</button></span>
+    <span id="buttons"><button id="track" aria-pressed="false">Ground track</button><button id="overview" aria-pressed="false">Data</button><button id="view">View Earth</button></span>
   </div>
 </section>
 
@@ -595,10 +615,80 @@ $("zoom").onclick = () => {
 };
 setInterval(drawMap, 2000);
 
+// ---- Subsystem overview ----
+// Channel IDs and unit corrections follow github.com/maximvs101/iss-live (MIT)
+const num = (id, unit = "", digits = 1) => () => {
+  const v = parseFloat(tel[id]);
+  return isFinite(v) ? v.toFixed(digits) + (unit && " " + unit) : "–";
+};
+const code = (id, names) => () => tel[id] == null ? "–" : names[parseInt(tel[id], 10)] || "Code " + tel[id];
+const ARRAYS = ["S4000001","S4000004","S6000004","S6000001","P4000001","P4000004","P6000004","P6000001"];
+const arrayVolts = () => {
+  const v = ARRAYS.map(id => parseFloat(tel[id])).filter(isFinite);
+  return v.length ? `${Math.min(...v).toFixed(0)} to ${Math.max(...v).toFixed(0)} V` : "–";
+};
+const OVERVIEW = [
+  ["Station", [
+    ["Mode", code("USLAB000086", { 1:"Standard", 2:"Microgravity", 4:"Reboost", 8:"Proximity ops", 16:"External ops", 32:"Survival", 64:"ASCR" })],
+    ["Total mass", num("USLAB000039", "kg", 0)], ["Solar beta", num("USLAB000040", "°")]]],
+  ["Power", [
+    ["Arrays", arrayVolts], ["Port SARJ", num("S0000004", "°")], ["Starboard SARJ", num("S0000003", "°")]]],
+  ["Life support", [
+    ["Cabin pressure", num("USLAB000058", "mmHg", 0)], ["Cabin temp", num("USLAB000059", "°C")],
+    ["O₂ partial", num("USLAB000053", "mmHg", 0)], ["CO₂ partial", num("USLAB000055", "mmHg")],
+    ["O₂ generation", num("NODE3000011", "lb/day")]]],
+  ["Water", [
+    ["Potable tank", num("NODE3000009", "%", 0)], ["Urine tank", num("NODE3000005", "%", 0)],
+    ["Waste tank", num("NODE3000008", "%", 0)],
+    ["Water processor", code("NODE3000006", { 1:"Stop", 2:"Shutdown", 3:"Standby", 4:"Process", 5:"Hot service", 6:"Flush", 7:"Warm shutdown" })]]],
+  ["Thermal", [
+    ["Loop A temp", num("S1000003", "°C")], ["Loop A flow", num("S1000001", "kg/h", 0)],
+    ["Loop B temp", num("P1000003", "°C")], ["Loop B flow", num("P1000001", "kg/h", 0)]]],
+  ["Attitude control", [
+    ["Yaw", () => $("yaw").textContent], ["Pitch", () => $("pitch").textContent], ["Roll", () => $("roll").textContent],
+    ["CMGs online", num("USLAB000005", "", 0)], ["CMG momentum", num("USLAB000010", "%")]]],
+  ["Communications", [
+    ["S-band string", num("USLAB000092", "", 0)],
+    ["Ku-band transmit", code("Z1000013", { 0:"Reset", 1:"Normal" })]]],
+  ["Airlock", [
+    ["Crewlock", num("AIRLOCK000049", "mmHg", 0)], ["Equipment lock", num("AIRLOCK000054", "mmHg", 0)]]]
+];
+const OVERVIEW_IDS = [...ARRAYS, ..."USLAB000086 USLAB000039 USLAB000040 S0000003 S0000004 USLAB000058 USLAB000059 USLAB000053 USLAB000055 NODE3000011 NODE3000009 NODE3000005 NODE3000008 NODE3000006 S1000003 S1000001 P1000003 P1000001 USLAB000005 USLAB000010 USLAB000092 Z1000013 AIRLOCK000049 AIRLOCK000054".split(" ")];
+const cells = [];
+OVERVIEW.forEach(([title, lines]) => {
+  const tile = document.createElement("div"); tile.className = "tile";
+  const h = document.createElement("h3"); h.textContent = title; tile.append(h);
+  lines.forEach(([label, read]) => {
+    const line = document.createElement("div"), name = document.createElement("span"), value = document.createElement("b");
+    line.className = "line"; name.textContent = label; line.append(name, value); tile.append(line);
+    cells.push([value, read]);
+  });
+  $("tiles").append(tile);
+});
+function drawData() {
+  if ($("data").hidden) return;
+  cells.forEach(([el, read]) => { el.textContent = read(); });
+  const live = $("conn").className === "live";
+  $("data").className = live ? "" : "stale";
+  $("datanote").textContent = live ? "Live telemetry" : "No live telemetry. Grey values are the last received; – means never received.";
+}
+function showData(show) {
+  $("data").hidden = !show;
+  $("panel").hidden = $("att").hidden = show;
+  drawData();
+}
+$("back").onclick = () => showData(false);
+$("overview").onclick = () => {
+  if (!$("gt").hidden) $("track").onclick();
+  closeCard();
+  showData(true);
+};
+setInterval(drawData, 1000);
+
 const client = new LightstreamerClient("https://push.lightstreamer.com", "ISSLIVE");
-const sub = new Subscription("MERGE",
-  ["USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001",
-   ...JOINTS.map(j => j[1])], ["Value"]);
+const sub = new Subscription("MERGE", [...new Set([
+  "USLAB000018","USLAB000019","USLAB000020","USLAB000021","TIME_000001",
+  ...JOINTS.map(j => j[1]), ...OVERVIEW_IDS])], ["Value"]);
 sub.setRequestedSnapshot("yes");
 sub.addListener({ onItemUpdate: u => { tel[u.getItemName()] = u.getValue("Value");
   try { localStorage.setItem("iss-tel", JSON.stringify(tel)); } catch {} } });

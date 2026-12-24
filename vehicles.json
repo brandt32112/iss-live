@@ -43,8 +43,8 @@
     "crew": [],
     "cargo": "About 2,518 kg of cargo",
     "notes": "Burns up on re-entry.",
-    "wiki": "Progress MS-34",
-    "patch": "progress-ms-34.png"
+    "wiki": "",
+    "patch": ""
   },
   "poisk": {
     "type": "Progress",
@@ -56,8 +56,8 @@
     "crew": [],
     "cargo": "About 2,467 kg of cargo",
     "notes": "Burns up on re-entry.",
-    "wiki": "Progress MS-35",
-    "patch": "progress-ms-35.png"
+    "wiki": "",
+    "patch": ""
   },
   "rassvet": {
     "type": "Progress",
@@ -69,8 +69,8 @@
     "crew": [],
     "cargo": "",
     "notes": "Expected to move to Zvezda aft in 2027.",
-    "wiki": "Progress MS-36",
-    "patch": "progress-ms-36.png"
+    "wiki": "",
+    "patch": ""
   },
   "prichal": {
     "type": "Soyuz",
