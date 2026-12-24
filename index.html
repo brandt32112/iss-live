@@ -40,8 +40,8 @@
   #buttons { display:flex; gap:6px; }
   #buttons button, #zoom { padding:0 10px; }
   #zoom { margin:6px 12px; }
-  #card { position:fixed; left:8px; right:8px; bottom:calc(150px + env(safe-area-inset-bottom)); z-index:3;
-    max-height:52%; overflow:auto; padding:12px 14px; border:1px solid var(--array); border-radius:8px; background:#0b1628f2; }
+  #card { position:fixed; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom)); z-index:3;
+    max-height:40%; overflow:auto; padding:12px 14px; border:1px solid var(--array); border-radius:8px; background:#0b1628f2; }
   #card[hidden] { display:none; }
   #card h2 { margin:0 56px 2px 0; font-size:20px; }
   #card dl { display:block; margin:8px 0 0; }
@@ -257,19 +257,41 @@ async function loadFleet() {
 let generation = 0;   // ignores models that finish loading after a config change
 const typeOf = entry => (entry && entry.type) || entry;
 
-// Insignia: a "patch" image wins; otherwise look for one on the mission's Wikipedia page
+// Insignia: a "patch" image wins; otherwise the file the mission's Wikipedia infobox names as its insignia
 async function findPatch(entry) {
   if (entry.patch) return entry.patch;
   if (!entry.wiki) return "";
-  const url = "https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=images&gimlimit=50" +
-    "&prop=imageinfo&iiprop=url&iiurlwidth=250&titles=" + encodeURIComponent(entry.wiki);
-  const data = await (await fetch(url)).json();
-  const plain = t => t.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const mission = plain(entry.wiki.replace(/^(SpaceX|Soyuz|Cygnus|Progress) /, ""));
-  const hit = Object.values(data.query?.pages || {}).find(p =>
-    /patch|insignia|logo/i.test(p.title) && plain(p.title).includes(mission));
-  return hit?.imageinfo?.[0]?.thumburl || "";
+  const url = "https://en.wikipedia.org/w/api.php?action=parse&prop=wikitext&section=0&format=json&formatversion=2&redirects=1&origin=*&page=" +
+    encodeURIComponent(entry.wiki);
+  const text = (await (await fetch(url)).json()).parse?.wikitext || "";
+  const file = text.match(/\|\s*(?:insignia|mission_patch|patch)\s*=\s*(?:\[\[)?(?:(?:File|Image):)?([^|\[\]\n<{}]+\.(?:png|jpe?g|svg))/i);
+  return file ? "https://en.wikipedia.org/wiki/Special:FilePath/" + encodeURIComponent(file[1].trim()) + "?width=250" : "";
 }
+
+// Gold outline and tint on the selected vehicle
+let selected = null;
+function highlight(item) {
+  const gold = C.Color.fromCssColorString("#ffd23f");
+  const paint = (d, on) => {
+    if (!d?.primitive || d.primitive.isDestroyed()) return;
+    if (d.primitive instanceof C.Model) {
+      d.primitive.color = on ? gold : C.Color.WHITE;
+      d.primitive.colorBlendMode = C.ColorBlendMode.MIX;
+      d.primitive.colorBlendAmount = on ? 0.55 : 0;
+      d.primitive.silhouetteColor = gold;
+      d.primitive.silhouetteSize = on ? 3 : 0;
+    } else {
+      d.parts.forEach((color, i) => {
+        d.primitive.getGeometryInstanceAttributes(i).color =
+          C.ColorGeometryInstanceAttribute.toValue(on ? gold : C.Color.fromCssColorString(color));
+      });
+    }
+  };
+  paint(selected, false);
+  selected = item;
+  paint(selected, true);
+}
+function closeCard() { $("card").hidden = true; highlight(null); }
 
 let shown = 0;
 function showCard(id) {
@@ -292,17 +314,23 @@ function showCard(id) {
   findPatch(info).then(src => { if (src && ticket === shown) img.src = src; }).catch(e => console.warn(e));
   $("card").hidden = false;
 }
-$("close").onclick = () => { $("card").hidden = true; };
-// A generous 36 px touch area makes small vehicles easy to tap
+$("close").onclick = closeCard;
+// Take what is directly under the finger; otherwise the nearest vehicle to the camera within 36 px
 viewer.screenSpaceEventHandler.setInputAction(({ position }) => {
-  const hits = viewer.scene.drillPick(position, 6, 36, 36);
-  const found = docked.find(d => d.primitive && hits.some(h => h.primitive === d.primitive));
-  if (found) showCard(found.id); else $("card").hidden = true;
+  const match = hit => docked.find(d => d.primitive && hit && d.primitive === hit.primitive);
+  let found = match(viewer.scene.pick(position));
+  if (!found) {
+    const distance = d => C.Cartesian3.distance(camera.positionWC,
+      C.Matrix4.getTranslation(d.primitive.modelMatrix, new C.Cartesian3()));
+    found = viewer.scene.drillPick(position, 8, 36, 36).map(match).filter(Boolean)
+      .sort((a, b) => distance(a) - distance(b))[0];
+  }
+  if (found) { highlight(found); showCard(found.id); } else closeCard();
 }, C.ScreenSpaceEventType.LEFT_CLICK);
 viewer.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 
 function buildFleet() {
-  $("card").hidden = true;
+  closeCard();
   generation++;
   docked.forEach(d => d.primitive && viewer.scene.primitives.remove(d.primitive));
   docked = PORTS.filter(([id,,,, ok]) => ok.includes(typeOf(chosen[id]))).map(([id,, at, dir]) => {
@@ -326,12 +354,13 @@ function buildFleet() {
       return item;
     }
     const primitive = viewer.scene.primitives.add(new C.Primitive({ show:false, asynchronous:false,
-      geometryInstances:vehicle.map(part => new C.GeometryInstance({
+      geometryInstances:vehicle.map((part, index) => new C.GeometryInstance({
+        id:index,
         geometry:part.shape,
         modelMatrix:C.Matrix4.fromTranslation(new C.Cartesian3(part.x || 0, part.y || 0, part.z)),
         attributes:{ color:C.ColorGeometryInstanceAttribute.fromColor(C.Color.fromCssColorString(part.color)) } })),
       appearance:new C.PerInstanceColorAppearance({ closed:false, translucent:false }) }));
-    return { id, primitive, local };
+    return { id, primitive, local, parts:vehicle.map(part => part.color) };
   });
 }
 
@@ -551,7 +580,7 @@ function drawMap() {
 $("track").onclick = () => {
   const show = $("gt").hidden;
   $("gt").hidden = !show;
-  $("card").hidden = true;
+  closeCard();
   $("track").setAttribute("aria-pressed", show);
   $("track").textContent = show ? "Show 3D" : "Ground track";
   $("view").hidden = show;
