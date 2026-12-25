@@ -63,6 +63,21 @@
   #buttons { width:100%; }
   #buttons button { flex:1; }
   .cesium-viewer-bottom { bottom:calc(210px + env(safe-area-inset-bottom)); }
+
+  /* Refined theme */
+  :root { --space:#03060d; --panel:#0c1526b8; --text:#eef3fa; --muted:#8395b0; --array:#d9a85b; --edge:#ffffff17; }
+  #att, #conn, #panel, #card, .tile { background:var(--panel); border:1px solid var(--edge); border-radius:14px;
+    -webkit-backdrop-filter:blur(16px) saturate(1.3); backdrop-filter:blur(16px) saturate(1.3); }
+  #panel { left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom)); padding:12px 14px; }
+  #card { border-radius:16px; background:#0c1526f0; }
+  dt { font-size:11px; letter-spacing:.07em; text-transform:uppercase; }
+  dd { font-weight:600; letter-spacing:.01em; }
+  button { border:1px solid var(--edge); background:#ffffff0d; border-radius:999px; }
+  button[aria-pressed="true"] { background:var(--text); color:var(--space); }
+  .tile h3 { color:var(--array); font-size:12px; letter-spacing:.09em; text-transform:uppercase; }
+  .cesium-viewer-bottom { opacity:.45; }
+  #panel dd { font-size:17px; white-space:nowrap; }
+  #buttons button, #buttons button:only-child { white-space:nowrap; font-size:15px; padding:0 6px; }
 </style>
 </head>
 <body>
@@ -112,6 +127,7 @@
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lightstreamer-client-web@9.2.3/lightstreamer.min.js"></script>
 <script>
@@ -126,14 +142,55 @@ const CENTER = new C.Cartesian3(0, -0.691, 0);        // model bounding-box cent
 // Model axes to station body axes (+X forward, +Y starboard, +Z nadir). Matrix3 is row-major.
 const MODEL_TO_BODY = new C.Matrix3(-1,0,0,  0,0,1,  0,-1,0);
 
-const viewer = new C.Viewer("globe", {
-  baseLayer: C.ImageryLayer.fromProviderAsync(
-    C.TileMapServiceImageryProvider.fromUrl(C.buildModuleUrl("Assets/Textures/NaturalEarthII"))),
+const viewer = new C.Viewer("globe", { 
+  baseLayer:false,
   animation:false, timeline:false, geocoder:false, homeButton:false,
   sceneModePicker:false, baseLayerPicker:false, navigationHelpButton:false,
   fullscreenButton:false, infoBox:false, selectionIndicator:false
 });
-viewer.scene.globe.enableLighting = true;
+// ---- Minimal Earth: flat ocean and land, fine coastlines, faint grid ----
+const earth = document.createElement("canvas"); earth.width = 4096; earth.height = 2048;
+function paintEarth(land) {
+  const g = earth.getContext("2d"), X = lon => (lon + 180) / 360 * 4096, Y = lat => (90 - lat) / 180 * 2048;
+  g.fillStyle = "#0b1930"; g.fillRect(0, 0, 4096, 2048);
+  const polygons = land.features.flatMap(f => f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates);
+  g.fillStyle = "#283f61";
+  polygons.forEach(rings => {
+    g.beginPath();
+    rings.forEach(ring => ring.forEach(([lon, lat], i) => i ? g.lineTo(X(lon), Y(lat)) : g.moveTo(X(lon), Y(lat))));
+    g.fill("evenodd");
+  });
+  g.strokeStyle = "#80a5d0"; g.lineWidth = 1.6; g.beginPath();
+  polygons.flat().forEach(ring => ring.forEach(([lon, lat], i) => {
+    const [plon, plat] = ring[i - 1] || [lon, lat];
+    // skip the artificial edges where the data is cut at the date line and pole
+    const cut = (Math.abs(lon) > 179.9 && Math.abs(plon) > 179.9) || lat < -89.5 || Math.abs(lon - plon) > 180;
+    if (!i || cut) g.moveTo(X(lon), Y(lat)); else g.lineTo(X(lon), Y(lat));
+  }));
+  g.stroke();
+  g.strokeStyle = "#ffffff12"; g.lineWidth = 1.5; g.beginPath();
+  for (let lon = -150; lon <= 180; lon += 30) { g.moveTo(X(lon), 0); g.lineTo(X(lon), 2048); }
+  for (let lat = -60; lat <= 60; lat += 30) { g.moveTo(0, Y(lat)); g.lineTo(4096, Y(lat)); }
+  g.stroke();
+}
+const globe = viewer.scene.globe;
+globe.baseColor = C.Color.fromCssColorString("#0b1930");
+fetch("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/land-50m.json").then(r => r.json()).then(async topo => {
+  paintEarth(topojson.feature(topo, topo.objects.land));
+  const provider = await C.SingleTileImageryProvider.fromUrl(earth.toDataURL());
+  viewer.imageryLayers.addImageryProvider(provider);
+  drawMap();
+}).catch(e => console.warn("Earth map failed to load", e));
+viewer.scene.backgroundColor = C.Color.fromCssColorString("#03060d");
+globe.showGroundAtmosphere = true;
+globe.atmosphereLightIntensity = 6;
+globe.lambertDiffuseMultiplier = 1.1;
+viewer.scene.skyAtmosphere.saturationShift = -0.25;
+viewer.scene.skyAtmosphere.brightnessShift = -0.1;
+viewer.scene.skyBox.show = false;      // plain deep-space background
+viewer.scene.sun.show = false;
+viewer.scene.moon.show = false;
+globe.enableLighting = true;
 viewer.clock.shouldAnimate = true;
 const camera = viewer.camera, controls = viewer.scene.screenSpaceCameraController;
 
@@ -148,8 +205,8 @@ let tel = {}, connected = false;
 try { tel = JSON.parse(localStorage.getItem("iss-tel")) || {}; } catch {}
 
 // Current orbit: an inertial ring, turned into Earth-fixed coordinates
-const orbit = viewer.scene.primitives.add(new C.PolylineCollection()).add({ width:2,
-  material:C.Material.fromType("Color", { color:C.Color.fromCssColorString("#4fc3f7") }) });
+const orbit = viewer.scene.primitives.add(new C.PolylineCollection()).add({ width:1.5,
+  material:C.Material.fromType("Color", { color:C.Color.fromCssColorString("#8fd0ff").withAlpha(0.75) }) });
 let ring = [];   // inertial points, recomputed once a second
 function sampleOrbit() {
   if (!satrec) return;
@@ -504,13 +561,6 @@ const CENTERS = [
   ["Hawthorne",33.92,-118.33], ["Dulles",38.99,-77.45]
 ];
 const RAD = Math.PI / 180;
-const tiles = [];
-for (let x = 0; x < 8; x++) for (let y = 0; y < 4; y++) {
-  const img = new Image();
-  img.src = C.buildModuleUrl(`Assets/Textures/NaturalEarthII/2/${x}/${y}.jpg`);
-  tiles.push({ img, x, y });
-}
-
 // Paint a low-resolution overlay wherever test(lat, lon) is true (radians)
 function mask(test, hex, alpha) {
   const c = document.createElement("canvas"); c.width = 360; c.height = 180;
@@ -543,9 +593,7 @@ function drawMap() {
   const X = lon => (lon + 180) / 360 * W, Y = lat => (90 - lat) / 180 * H;
   const now = Date.now(), here = ground(now), period = 2 * Math.PI / satrec.no * 60e3;
 
-  tiles.forEach(({ img, x, y }) => {
-    if (img.complete && img.naturalWidth) g.drawImage(img, x * W / 8, (3 - y) * H / 4, W / 8 + 0.5, H / 4 + 0.5);
-  });
+  g.drawImage(earth, 0, 0, W, H);
 
   // Sun position (low-precision formula) and night side
   const n = now / 86400e3 + 2440587.5 - 2451545;
