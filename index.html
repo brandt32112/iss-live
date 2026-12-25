@@ -149,36 +149,95 @@ const viewer = new C.Viewer("globe", {
   fullscreenButton:false, infoBox:false, selectionIndicator:false
 });
 // ---- Minimal Earth: flat ocean and land, fine coastlines, faint grid ----
-const earth = document.createElement("canvas"); earth.width = 4096; earth.height = 2048;
-function paintEarth(land) {
-  const g = earth.getContext("2d"), X = lon => (lon + 180) / 360 * 4096, Y = lat => (90 - lat) / 180 * 2048;
-  g.fillStyle = "#0b1930"; g.fillRect(0, 0, 4096, 2048);
-  const polygons = land.features.flatMap(f => f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates);
-  g.fillStyle = "#283f61";
-  polygons.forEach(rings => {
-    g.beginPath();
-    rings.forEach(ring => ring.forEach(([lon, lat], i) => i ? g.lineTo(X(lon), Y(lat)) : g.moveTo(X(lon), Y(lat))));
-    g.fill("evenodd");
+const OCEAN = "#0b1930", LAND = "#2d5a41", COAST = "#7dbb93";
+const earth = document.createElement("canvas"); earth.width = 4096; earth.height = 2048;  // ground track map
+let shapes = [];   // polygons, each ring with its bounding box
+
+// Make each ring continuous across the date line, so nothing wraps the wrong way round the globe
+function unwrap(ring, near) {
+  let previous = near ?? ring[0][0];
+  const points = ring.map(([lon, lat]) => {
+    lon += 360 * Math.round((previous - lon) / 360);
+    previous = lon;
+    return [lon, lat];
   });
-  g.strokeStyle = "#80a5d0"; g.lineWidth = 1.6; g.beginPath();
-  polygons.flat().forEach(ring => ring.forEach(([lon, lat], i) => {
-    const [plon, plat] = ring[i - 1] || [lon, lat];
-    // skip the artificial edges where the data is cut at the date line and pole
-    const cut = (Math.abs(lon) > 179.9 && Math.abs(plon) > 179.9) || lat < -89.5 || Math.abs(lon - plon) > 180;
-    if (!i || cut) g.moveTo(X(lon), Y(lat)); else g.lineTo(X(lon), Y(lat));
-  }));
-  g.stroke();
-  g.strokeStyle = "#ffffff12"; g.lineWidth = 1.5; g.beginPath();
-  for (let lon = -150; lon <= 180; lon += 30) { g.moveTo(X(lon), 0); g.lineTo(X(lon), 2048); }
-  for (let lat = -60; lat <= 60; lat += 30) { g.moveTo(0, Y(lat)); g.lineTo(4096, Y(lat)); }
+  // a ring that circles a pole (Antarctica) is closed along the pole
+  const first = points[0], last = points[points.length - 1];
+  if (Math.abs(last[0] - first[0]) > 180) points.push([last[0], -90], [first[0], -90]);
+  return points;
+}
+
+function prepare(land) {
+  const polygons = land.features.flatMap(f => f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates);
+  shapes = polygons.flatMap(([outerRing, ...holes]) => {
+    const outer = unwrap(outerRing);
+    const rings = [outer, ...holes.map(h => unwrap(h, outer[0][0]))];
+    // repeat shapes that spill past the date line on the other side of the map
+    return [-360, 0, 360].map(shift => rings.map(ring => {
+      let w = 1e9, e = -1e9, s = 90, n = -90;
+      const points = ring.map(([lon, lat]) => {
+        const x = lon + shift;
+        w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, lat); n = Math.max(n, lat);
+        return [x, lat];
+      });
+      return { points, w, e, s, n };
+    })).filter(r => r[0].e > -180 && r[0].w < 180);
+  });
+}
+
+// Draw any longitude/latitude rectangle into a canvas, so every zoom level stays sharp
+function paint(canvas, west, south, east, north) {
+  const g = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+  const X = lon => (lon - west) / (east - west) * W, Y = lat => (north - lat) / (north - south) * H;
+  g.fillStyle = OCEAN; g.fillRect(0, 0, W, H);
+  g.lineJoin = "round"; g.lineWidth = 1.3; g.strokeStyle = COAST; g.fillStyle = LAND;
+  for (const polygon of shapes) {
+    const outer = polygon[0];
+    if (outer.e < west || outer.w > east || outer.n < south || outer.s > north) continue;
+    const fill = new Path2D(), line = new Path2D();
+    for (const { points } of polygon) {
+      let lx, ly, plon, plat;
+      points.forEach(([lon, lat], i) => {
+        const x = X(lon), y = Y(lat);
+        // drop points closer together than a pixel can show
+        if (i && i < points.length - 1 && Math.abs(x - lx) + Math.abs(y - ly) < 0.8) return;
+        // no outline along the artificial cuts at the date line and pole
+        const edge = v => Math.abs(((v % 360) + 360) % 360 - 180) < 0.1;
+        const cut = i && ((edge(lon) && edge(plon)) || lat < -89.5);
+        if (i) fill.lineTo(x, y); else fill.moveTo(x, y);
+        if (i && !cut) line.lineTo(x, y); else line.moveTo(x, y);
+        lx = x; ly = y; plon = lon; plat = lat;
+      });
+    }
+    g.fill(fill, "evenodd"); g.stroke(line);
+  }
+  g.strokeStyle = "#ffffff14"; g.lineWidth = 1; g.beginPath();
+  for (let lon = -150; lon <= 180; lon += 30) { g.moveTo(X(lon), 0); g.lineTo(X(lon), H); }
+  for (let lat = -60; lat <= 60; lat += 30) { g.moveTo(0, Y(lat)); g.lineTo(W, Y(lat)); }
   g.stroke();
 }
+
+// Imagery provider that renders each globe tile on demand
+const tiling = new C.GeographicTilingScheme();
+const vectorTiles = {
+  tilingScheme:tiling, rectangle:tiling.rectangle, tileWidth:512, tileHeight:512,
+  minimumLevel:0, maximumLevel:7, hasAlphaChannel:false, errorEvent:new C.Event(),
+  credit:undefined, tileDiscardPolicy:undefined,
+  getTileCredits:() => undefined, pickFeatures:() => undefined,
+  requestImage(x, y, level) {
+    const r = tiling.tileXYToRectangle(x, y, level), deg = C.Math.toDegrees;
+    const tile = document.createElement("canvas"); tile.width = tile.height = 512;
+    paint(tile, deg(r.west), deg(r.south), deg(r.east), deg(r.north));
+    return Promise.resolve(tile);
+  }
+};
+
 const globe = viewer.scene.globe;
-globe.baseColor = C.Color.fromCssColorString("#0b1930");
-fetch("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/land-50m.json").then(r => r.json()).then(async topo => {
-  paintEarth(topojson.feature(topo, topo.objects.land));
-  const provider = await C.SingleTileImageryProvider.fromUrl(earth.toDataURL());
-  viewer.imageryLayers.addImageryProvider(provider);
+globe.baseColor = C.Color.fromCssColorString(OCEAN);
+fetch("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/land-10m.json").then(r => r.json()).then(topo => {
+  prepare(topojson.feature(topo, topo.objects.land));
+  paint(earth, -180, -90, 180, 90);
+  viewer.imageryLayers.addImageryProvider(vectorTiles);
   drawMap();
 }).catch(e => console.warn("Earth map failed to load", e));
 viewer.scene.backgroundColor = C.Color.fromCssColorString("#03060d");
